@@ -4,7 +4,7 @@
   const TOKEN = document.querySelector('meta[name="clouddeck-token"]')?.content || "";
 
   const state = {
-    version: "1.6",
+    version: "1.8",
     dashboard: null,
     drives: [],
     quotas: {},
@@ -300,6 +300,7 @@
     else if (state.view === "vault") await loadVault();
     else if (state.view === "trash") await loadTrash();
     else if (state.view === "settings") renderSettings(ws);
+    else if (window.__CD_V18 && window.__CD_V18.handleView && await window.__CD_V18.handleView(state.view, ws)) { /* handled by v18 */ }
     else if (window.__CD_V11 && window.__CD_V11.handleView) await window.__CD_V11.handleView(state.view, ws);
   }
 
@@ -554,6 +555,7 @@
       { label: "🗑️ 移入回收站", danger: true, fn: () => deletePaths(paths, false) },
     ];
     if (window.__CD_V11 && window.__CD_V11.extendContextMenu) window.__CD_V11.extendContextMenu(items, entry, paths);
+    if (window.__CD_V18 && window.__CD_V18.extendContextMenu) window.__CD_V18.extendContextMenu(items, entry, paths);
     showContextMenu(x, y, items);
   }
 
@@ -845,6 +847,7 @@
     document.getElementById("btn-dashboard-refresh")?.addEventListener("click", loadDashboard);
     document.getElementById("btn-dashboard-add")?.addEventListener("click", () => openDriveModal(null));
     document.getElementById("btn-dashboard-transfers")?.addEventListener("click", () => { state.view = "transfers"; loadActiveView(); });
+    if (window.__CD_V18 && window.__CD_V18.enhanceDashboard) window.__CD_V18.enhanceDashboard(ws);
   }
 
   async function loadTransfers() {

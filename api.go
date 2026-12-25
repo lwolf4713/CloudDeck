@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-const AppVersion = "1.6"
+const AppVersion = "1.8"
 
 type EnrichedFileEntry struct {
 	drivers.FileEntry
@@ -41,6 +41,12 @@ type Server struct {
 	vault        *VaultManager
 	transfers    *TransferManager
 	syncEng      *SyncEngine
+	sysmon       *SystemMonitor
+	versions     *VersionManager
+	alerts       *AlertCenter
+	organizer    *SmartOrganizer
+	backups      *BackupManager
+	automation   *AutomationEngine
 	authToken    string
 	baseURL      string
 	mu           sync.RWMutex
@@ -57,8 +63,33 @@ func NewServer(store *Store, authToken string) *Server {
 		drvCache:     map[string]drivers.Driver{},
 		streamTokens: map[string]time.Time{},
 	}
+	s.sysmon = NewSystemMonitor(store.DataDir())
+	s.versions = NewVersionManager(store.DataDir(), store)
+	s.alerts = NewAlertCenter(store.DataDir())
 	s.transfers = NewTransferManager(store, s.getDriver)
 	s.syncEng = NewSyncEngine(store, s.getDriver)
+	s.syncEng.AttachSafety(s.versions, s.alerts)
+	s.organizer = NewSmartOrganizer(store.DataDir(), s.getDriver, s.versions, s.alerts)
+	s.backups = NewBackupManager(store.DataDir(), s.getDriver, s.alerts)
+	s.automation = NewAutomationEngine(store.DataDir(), s.getDriver, s.transfers, s.backups, s.versions, s.alerts)
+	s.backups.SetFailureHook(func(planID, errMsg string) {
+		s.automation.OnTaskFailed("backup", planID, errMsg)
+	})
+	s.transfers.SetHooks(
+		func(ctx context.Context, driveID, vpath, reason string) {
+			if drv, err := s.getDriver(driveID); err == nil {
+				_, _ = s.versions.SnapshotFromDriver(ctx, drv, driveID, vpath, reason)
+			}
+		},
+		func(rec TransferRecord) {
+			if rec.Status == "completed" && rec.Direction == "upload" {
+				s.automation.OnFileUploaded(rec.DriveID, rec.RemotePath, rec.TotalBytes)
+			} else if rec.Status == "failed" {
+				s.alerts.Emit("warning", "transfer", "传输任务失败: "+rec.FileName, rec.Error, rec.DriveID)
+				s.automation.OnTaskFailed("transfer", rec.ID, rec.Error)
+			}
+		},
+	)
 	return s
 }
 
@@ -131,6 +162,12 @@ func (s *Server) resolveDefaultDriveID(driveID string) (string, error) {
 }
 
 func (s *Server) Close() {
+	if s.automation != nil {
+		s.automation.Stop()
+	}
+	if s.backups != nil {
+		s.backups.Stop()
+	}
 	if s.transfers != nil {
 		s.transfers.Close()
 	}
@@ -217,6 +254,27 @@ func (s *Server) Handler() http.Handler {
 
 	api("/api/bootstrap", requireMethod(http.MethodGet, s.handleBootstrap))
 	api("/api/dashboard", requireMethod(http.MethodGet, s.handleDashboard))
+	api("/api/system/metrics", requireMethod(http.MethodGet, s.handleSystemMetrics))
+	api("/api/search/global", requireMethod(http.MethodGet, s.handleGlobalSearch))
+	api("/api/categories/summary", requireMethod(http.MethodGet, s.handleCategoriesSummary))
+	api("/api/media/all", requireMethod(http.MethodGet, s.handleUnifiedMedia))
+	api("/api/files/cross-transfer", requireMethod(http.MethodPost, s.handleCrossTransfer))
+	api("/api/versions", requireMethod(http.MethodGet, s.handleVersions))
+	api("/api/versions/restore", requireMethod(http.MethodPost, s.handleVersionRestore))
+	api("/api/versions/", requireMethod(http.MethodDelete, s.handleVersionDelete))
+	api("/api/recycle/policy", s.handleRecyclePolicy)
+	api("/api/organizer/smart", requireMethod(http.MethodPost, s.handleSmartOrganize))
+	api("/api/organizer/runs", requireMethod(http.MethodGet, s.handleSmartOrganizeRuns))
+	api("/api/organizer/undo", requireMethod(http.MethodPost, s.handleSmartOrganizeUndo))
+	api("/api/backups/plans", s.handleBackupPlans)
+	api("/api/backups/plans/", s.handleBackupPlanItem)
+	api("/api/automation/rules", s.handleAutomationRules)
+	api("/api/automation/rules/", s.handleAutomationRuleItem)
+	api("/api/automation/runs/", s.handleAutomationRunItem)
+	api("/api/tools/duplicates/cross", requireMethod(http.MethodGet, s.handleCrossDuplicates))
+	api("/api/alerts", requireMethod(http.MethodGet, s.handleAlerts))
+	api("/api/alerts/resolve", requireMethod(http.MethodPost, s.handleAlertResolve))
+	api("/api/audit/logs", requireMethod(http.MethodGet, s.handleAuditLogs))
 	api("/api/drives", s.handleDrives)
 	api("/api/drives/test", requireMethod(http.MethodPost, s.handleDriveTest))
 	api("/api/drives/", s.handleDriveItem)
@@ -524,13 +582,36 @@ sendJobs:
 			failedCount++
 		}
 	}
+	for _, res := range results {
+		if res.Quota != nil && res.Quota.Total > 0 {
+			freePct := float64(res.Quota.Free) / float64(res.Quota.Total) * 100.0
+			if freePct < 10.0 && s.alerts != nil {
+				s.alerts.Emit("warning", "storage", "网盘可用空间不足 10%: "+res.Name,
+					fmt.Sprintf("剩余 %.1f%%，请及时清理或归档", freePct), res.ID)
+			}
+		}
+	}
+	var alertSum AlertSummary
+	if s.alerts != nil {
+		alertSum = s.alerts.Summary()
+	}
+	backupPlans := s.backups.ListPlans()
+	backupReports := s.backups.ListReports()
+	backupHealth := "none"
+	if len(backupReports) > 0 {
+		backupHealth = backupReports[0].Health
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"drives": results,
+		"alerts": alertSum,
 		"summary": map[string]any{
 			"driveCount": len(results), "onlineCount": countDashboardStatus(results, "online"),
 			"offlineCount": countDashboardStatus(results, "offline"), "activeTransfers": activeCount,
 			"runningTransfers": runningCount, "failedTransfers": failedCount,
 			"completedTransfers": len(history), "uploadBps": uploadBps, "downloadBps": downloadBps,
+			"unresolvedAlerts": alertSum.Unresolved, "criticalAlerts": alertSum.Critical,
+			"backupPlans": len(backupPlans), "backupHealth": backupHealth,
+			"versionSnapshots": len(s.versions.List("", "")), "automationRules": len(s.automation.ListRules()),
 		},
 		"checkedAt": time.Now().UTC(),
 	})

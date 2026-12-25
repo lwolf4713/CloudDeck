@@ -1,161 +1,92 @@
 <div align="center">
-
-<img src="docs/images/icon.png" width="84" height="84" alt="CloudDeck Logo" />
-
-# 云匣 · CloudDeck
-
-**全能网盘桌面客户端 · 115 开放 API / WebDAV / OpenList / S3 / 本地**
-
-![Version](https://img.shields.io/badge/version-v1.6-2563EB?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Windows%2064--bit-0F766E?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-6D56A6?style=flat-square)
-![Language](https://img.shields.io/badge/UI-简体中文-C8760C?style=flat-square)
-
+  <img src="docs/images/icon.png" alt="CloudDeck 云匣" width="96" height="96" />
+  <h1>CloudDeck（云匣）v1.8</h1>
+  <p><strong>隐私优先的智能化个人云存储管理与自动化运维桌面端</strong></p>
+  <p>
+    接入 115 官方开放平台 API · WebDAV / OpenList · S3 / R2 / MinIO · 本地存储<br/>
+    纯 Go 单二进制（零外部重依赖）· Material Design 3 深浅双色 · 严格 CSP 与数据安全基座
+  </p>
+  <p>
+    <a href="https://github.com/lwolf4713/CloudDeck/releases/latest"><strong>下载最新版 v1.8</strong></a> ·
+    <a href="CHANGELOG.md">完整版本历史</a> ·
+    <a href="#使用指南">操作与使用说明</a> ·
+    <a href="#联系与反馈">联系作者</a>
+  </p>
 </div>
 
 ---
 
-## v1.6 更新重点
+## 当前版本亮点：v1.8（智能化管理与自动化运维）
 
-- 新增存储总览仪表盘：并发检查网盘在线状态，汇总容量、活动传输、上传/下载速度与异常任务。
-- 单个网盘离线或响应超时仅显示该网盘异常，不阻塞其他网盘状态；S3 等不提供容量接口的存储会明确显示容量不可用。
-- 增加仪表盘刷新、无网盘引导和传输中心快捷入口。
+> 历史版本（v1.0 – v1.7）的演进记录统一收录在 [CHANGELOG.md](CHANGELOG.md)。
 
-- 传输管理器支持应用退出时统一取消任务，避免后台传输 goroutine 遗留。
-- 修复已完成任务仍留在活动队列、取消后快速重试造成旧队列项重复执行等生命周期问题。
-- 限速等待阶段可及时响应暂停与取消；下载采用唯一临时文件，并拒绝覆盖已有本地文件。
-- 传输中心升级为统计卡片、清晰状态、可访问进度条和窄屏适配布局。
-- 保留 API 请求默认 60 秒超时、调用方取消透传和超时清理。
-- 非 JSON 错误响应也会转换为可读错误信息，减少服务端代理错误时的空白报错。
-- 主界面补充 1180px / 760px / 520px 响应式布局、键盘焦点可见样式与减少动态效果支持。
-- 保留原有网盘驱动、数据格式、加密保险箱和同步语义；本版本不主动迁移或重写用户数据。
-
-## 核心特性（v1.6）
-
-| 模块 | 能力说明 |
-| --- | --- |
-| **多网盘接入** | 接入 115 官方开放平台（OAuth2，支持列表/搜索/回收站全量分页与 SHA-1 哈希直用）、WebDAV（OpenList / Alist / 群晖 / 绿联等 NAS）、S3 兼容对象存储（Cloudflare R2 / MinIO 等）以及本地磁盘，在同一窗口里切换与浏览。 |
-| **文件管理** | 网格 / 列表 / 紧凑视图，前进、后退、上级目录，搜索、排序、新建文件夹、上传与拖拽上传；左侧提供可展开的目录树。网格文件名最多显示两行，搜索框加宽，避免长文件名和提示文字被截断。 |
-| **云相册与预览** | 缩略图使用双线性缩放，不透明图片输出 JPEG、带透明通道的图片保留 PNG，`/api/thumb` 按实际格式返回 Content-Type。图片按时间线浏览；支持图片、视频、音频、PDF、Markdown、代码与 `.nfo` 预览。选中文件按 **Space** 快看，`←` / `→` 切换。 |
-| **影视海报墙** | 自动识别片名、年份、`S01E01` 集数，以及 `4K` / `1080P` / `HDR` / `DV` / `HEVC` / `REMUX` / 蓝光 / 中字等画质徽标；读取同目录海报和 `.nfo` 的评分、简介。片名会保留 `(Director's Cut)`、`(Remastered)` 等版本信息；没有封面时显示居中的大字片名和年份。 |
-| **外部播放器与字幕** | 一键调用 PotPlayer、MPV、VLC、IINA、nPlayer，支持复制直链与导出 `.m3u` 播放列表（独立短效只读流令牌，不暴露主鉴权令牌）；同目录 `.srt` / `.ass` / `.vtt` 字幕自动识别 **GBK / GB18030 / Big5 / UTF-16** 转 UTF-8 并微调时间轴。 |
-| **查重与空间分析** | 按「大小 + SHA-256」或「文件名 + 大小」查找重复文件，智能勾选后移入回收站；空间分析展示分类占比、大文件夹与大文件。 |
-| **整理与批量重命名** | 空文件夹清理、子目录扁平化（先预演再执行）；正则捕获组、剧集模板、清理广告标签与实时重命名预览。 |
-| **传输、同步与保险箱** | 传输中心支持动态并发与限速；文件夹同步（mirror 模式遇扫描错误自动中止删除防误删）；本地加密保险箱（AES-256-GCM + AAD + PBKDF2 60万次 + Windows DPAPI 主密钥保护）；回收站可恢复或彻底删除。 |
-| **效率入口** | `Ctrl+K` 打开命令面板；顶栏「抓取」可将公网 HTTP/HTTPS 直链下载到当前目录；可导出 `.m3u`、Markdown、CSV 或纯文本清单。 |
-| **Windows 启动可靠性** | WebView2 不可用时依次回退到 Edge / Chrome 独立窗口或默认浏览器；数据目录遇权限拒绝时自动改用可写位置；诊断日志位于 `%LOCALAPPDATA%\CloudDeck\startup.log`。 |
+- **总览仪表盘 & 实时系统资源监控**：一屏掌控所有网盘在线状态与容量、实时 **CPU / 内存 / 磁盘 / 网络与传输吞吐**（纯 Go 跨平台无 CGO 采集），以及备份健康与告警摘要。
+- **跨网盘管理（全局搜索 / 转存 / 统一媒体中心）**：并行检索全部已挂载网盘，支持跨网盘复制与移动（**移动强制先上传并校验目标大小一致后才删源**）、智能文件分类统计与跨网盘图片/影视统一媒体库。
+- **真正的自动化规则引擎**：后台事件 + 定时调度，支持「新文件上传后自动分类」「文件达到大小阈值自动转存」「定时执行」「任务/备份失败后自动重试」；每条规则均提供 **Dry-Run 预演、暂停/启用、立即执行与执行记录一键撤销回滚**。
+- **跨网盘自动同步中心（含删除保护）**：支持网盘 A ↔ 网盘 B 的双向同步、单向同步与镜像同步；内置 **删除保护阈值（默认 20 个文件或 >30%）** 与扫描异常中止机制，阻止误删扩散并立即发出严重告警。
+- **智能文件归档与定时校验备份**：按文件类型（图片/视频/PDF/Excel/办公文档/压缩包/音频/代码）或年月一键预演归档并支持撤销；支持每天/每周/每月定时备份并在复制后回读校验 **SHA-256 完整性**，生成结构化备份健康报告。
+- **数据安全基础架构**：覆盖前自动保存**文件历史版本快照**并支持一键恢复；可自定义回收站与版本保留天数；跨网盘 SHA-256 查重删除前强制**二次确认**并安全移入回收站；所有告警与审计日志均通过 `RedactSecrets` 自动脱敏密钥凭据，支持导出 CSV / JSON。
+- **115 网页插件级效率工具**：影视海报墙与 `.nfo` 解析、PotPlayer/MPV/VLC/IINA/nPlayer 一键调用、GBK/GB18030/Big5/UTF-16 字幕自动转码、目录树、空间分析、正则批量重命名与加密保险箱（Windows DPAPI 主密钥保护）。
 
 ---
 
-## 界面预览
+## 界面实拍（v1.8）
 
-<p align="center">
-  <img src="docs/images/main-tree-light.png" width="49%" alt="文件管理与目录树" />
-  <img src="docs/images/poster-wall-light.png" width="49%" alt="影视海报墙" />
-</p>
-<p align="center">
-  <img src="docs/images/duplicates.png" width="49%" alt="重复文件查重" />
-  <img src="docs/images/storage.png" width="49%" alt="空间占用分析" />
-</p>
-<p align="center">
-  <img src="docs/images/poster-wall-dark.png" width="49%" alt="深色影视海报墙" />
-  <img src="docs/images/organizer.png" width="49%" alt="整理与导出" />
-</p>
+<table>
+  <tr>
+    <td><img src="docs/images/v18-dashboard-light.png" alt="总览仪表盘与系统监控" /><br/><sub>总览仪表盘 · 实时 CPU/内存/磁盘/吞吐监控与安全概览（浅色）</sub></td>
+    <td><img src="docs/images/v18-global-search-light.png" alt="全局跨网盘搜索" /><br/><sub>全局跨网盘并行搜索与一键转存（浅色）</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/v18-automation-rules-light.png" alt="自动化规则引擎" /><br/><sub>自动化规则引擎 · 预演 / 暂停 / 立即执行 / 一键撤销（浅色）</sub></td>
+    <td><img src="docs/images/v18-backups-dark.png" alt="定时备份与 SHA-256 校验报告" /><br/><sub>定时备份与 SHA-256 完整性健康报告（深色）</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/v18-crossdup-light.png" alt="跨网盘 SHA-256 查重" /><br/><sub>跨网盘 SHA-256 精确查重与二次确认清理（浅色）</sub></td>
+    <td><img src="docs/images/v18-audit-dark.png" alt="告警与脱敏审计日志" /><br/><sub>异常告警与脱敏审计运行日志中心（深色）</sub></td>
+  </tr>
+</table>
 
 ---
 
-## 下载与快速开始
+## 安装与卸载
 
-前往 [**GitHub Releases**](https://github.com/lwolf4713/CloudDeck/releases) 查看已正式发布的 Windows 版本（附带 `SHA256SUMS.txt`）：
+前往 [GitHub Releases](https://github.com/lwolf4713/CloudDeck/releases/latest) 下载对应版本：
 
-| 形式 | 文件 | 说明 |
-| --- | --- | --- |
-| **安装包（推荐）** | **`CloudDeck-win64-setup.exe`** | Inno Setup 图形化安装向导：可自选安装目录，默认勾选桌面快捷方式；若程序正在运行，会先退出再覆盖安装。 |
-| **便携版** | **`CloudDeck-win64.exe`** | 免安装，下载后直接双击运行。无需管理员权限。 |
+- **Windows 安装包（推荐）**：下载 `CloudDeck-win64-setup.exe`，支持自定义安装目录、默认创建桌面快捷方式，覆盖升级时会自动关闭运行中的旧实例。
+- **Windows 便携版**：下载 `CloudDeck-win64.exe`，免安装双击即用（内置 WebView2 → Edge/Chrome 独立窗体 → 默认浏览器 4 级回退与 5 级可写数据目录探测）。
+- **彻底卸载**：通过 Windows「设置 → 应用 → CloudDeck 云匣 → 卸载」即可干净移除程序与快捷方式；如需同时清除本地配置与历史版本快照，手动删除 `%LOCALAPPDATA%\CloudDeck` 即可。
 
-校验下载文件（PowerShell）：
+---
 
-```powershell
-Get-FileHash .\CloudDeck-win64.exe -Algorithm SHA256
-Get-FileHash .\CloudDeck-win64-setup.exe -Algorithm SHA256
-```
+## 使用指南
 
-将输出与 Release 中的 `SHA256SUMS.txt` 对照即可。
+1. **挂载网盘**：点击左侧「我的网盘」旁的 `＋`，按需添加本地目录、WebDAV / OpenList、S3 兼容存储或 115 开放平台网盘。
+2. **总览与监控**：点击左侧「总览仪表盘」实时查看各网盘在线状态、容量进度条、系统 CPU/内存/磁盘/吞吐以及备份与告警健康度。
+3. **跨网盘搜索与转存**：进入「全局搜索与媒体」即可一次搜索所有网盘，或右键任意文件/文件夹选择「跨网盘复制 / 移动...」。
+4. **配置自动化与备份**：进入「自动化与备份」，在四个页签中分别配置自动化规则（先点「预演」确认无误再执行）、网盘 A ↔ B 同步、智能归档与每日/每周/每月 SHA-256 校验备份。
+5. **版本恢复与告警审计**：进入「版本与数据安全」一键恢复覆盖前的历史版本、调整回收站保留天数或执行跨网盘查重；在「告警与日志」中查看异常提醒并导出脱敏审计日志（CSV / JSON）。
 
-## 操作说明
+> **已知能力边界说明**：115 开放平台直连驱动受官方分片上传权限限制，暂不支持直连上传（建议通过 OpenList WebDAV 挂载以获得完整读写能力）；S3 协议本身不提供通用桶配额接口，总览页会正常检测连通性并将容量显示为不可用。
 
-1. **添加网盘**：打开左侧「我的网盘」旁的添加按钮，选择 **115 开放平台**、**WebDAV**、**S3** 或 **本地目录**，按提示填写授权或地址、账号信息后保存。添加成功后，点击对应网盘即可浏览文件。
-2. **浏览与整理文件**：使用顶部的前进 / 后退 / 上级、搜索和排序；在网格、列表、紧凑和海报墙之间切换。左侧「目录树」可展开文件夹并跳转。右键或底部批量栏可复制、移动、重命名、删除和下载。
-3. **预览与播放**：选中文件后按 **Space** 快看，用方向键切换。视频可在预览中选择外部播放器，或复制直链。同目录存在 `.srt` / `.ass` / `.vtt` 字幕时会自动挂载。
-4. **查重、空间与整理**：左侧「效率工具」进入 **重复文件查重**、**空间占用分析**、**整理与导出**。清理空文件夹或扁平化子目录前会先给出预演结果；删除的重复文件进入回收站，可再恢复。
-5. **批量重命名**：在文件列表中多选后打开批量重命名，可使用正则替换、剧集编号模板，并在执行前查看新旧文件名对照。
-6. **命令面板与远程抓取**：按 `Ctrl+K` 搜索并执行常用操作。顶栏「抓取」粘贴公网直链，即可下载到当前目录。
-7. **同步、保险箱与回收站**：在「文件夹同步」配置本地与网盘目录的同步；「加密保险箱」用于存放需要加密的文件；误删文件可在「回收站」恢复。
+---
 
-## Windows 安装与卸载说明
-
-### 安装
-
-- **便携版**：下载 `CloudDeck-win64.exe`，放到任意目录后双击运行。不需要管理员权限。
-- **安装包**：运行 `CloudDeck-win64-setup.exe`。
-  - 可在向导中**选择安装位置**，默认安装到当前用户目录 `%LOCALAPPDATA%\Programs\CloudDeck`，无需管理员权限。
-  - **桌面快捷方式默认勾选**，安装完成后自动创建。
-  - 若 CloudDeck 正在运行，安装程序会先结束该进程，再**覆盖安装**，已有配置会保留。
-  - 安装结束可选择立即启动。
-
-### 卸载
-
-- 在「设置 → 应用 → 已安装的应用」中卸载 **CloudDeck 云匣**，或从开始菜单运行卸载项。
-- 卸载会先退出正在运行的程序，并移除安装目录、开始菜单项、桌面快捷方式和开机自启动项。
-- 随后会询问是否同时删除本地配置、缓存与加密保险箱数据。选择「否」（默认）会保留数据，便于以后重新安装；选择「是」会删除 `%APPDATA%\CloudDeck` 与 `%LOCALAPPDATA%\CloudDeck`。
-- 便携版没有卸载程序：退出 CloudDeck 后直接删除 `CloudDeck-win64.exe` 即可。若还要清除数据，再删除上述数据目录，以及程序旁边可能生成的 `CloudDeck-data` 文件夹。
-
-### 打不开时
-
-若双击后没有窗口，请查看启动诊断日志：
-
-```text
-%LOCALAPPDATA%\CloudDeck\startup.log
-```
-
-把该文件内容发到 [GitHub Issues](https://github.com/lwolf4713/CloudDeck/issues) 或邮件反馈。程序在数据目录不可写时会自动尝试其他可写位置，启动失败时也会弹出错误说明。
-
-### 从源码构建
-
-需要 Go 1.27 或更高版本：
+## 从源码构建
 
 ```bash
+# 运行全部测试（含竞态检测与前端测试）
 go vet ./...
-go test -race -count=1 ./...
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o release/CloudDeck-win64.exe .
+go test -race ./...
+node --test tests/frontend.test.mjs
+
+# 交叉编译 Windows 64 位桌面版（纯 Go，无需 CGO）
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o CloudDeck-win64.exe .
 ```
 
-Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（需先生成上面的便携版）。
-
 ---
 
-## v1.6 更新说明与支持范围
+## 联系与反馈
 
-> 当前 v1.6 源码已更新；Windows 可执行文件和安装包仍需在具备 Go 1.27.3 与 Inno Setup 6 的 Windows 构建环境中生成并验证。
-
-- **暂不支持**：115 云端离线下载、磁力链接 / BT 种子下载，以及在线字幕 / 影视信息自动刮削（海报墙与字幕基于本地/网盘同目录封面、`.nfo` 与字幕文件）。
-- **115 开放平台上传限制**：当前 115 开放平台直连驱动暂不支持向 115 上传文件或远程抓取到 115（官方 OSS 分片上传需要额外申请开发者 `upload_token` 权限）；如需上传，可通过 **OpenList WebDAV** 挂载或使用 115 官方客户端。
-
----
-
-## 隐私说明
-
-- 网盘账号、令牌与配置保存在本机数据目录，不会上传到 CloudDeck 自己的服务器。本项目不包含广告或统计埋点。
-- 连接 115、WebDAV、S3 时，请求直接发往你配置的服务。请只添加你信任的网盘与地址。
-
----
-
-## 联系作者
-
-- **开发者邮箱**：[wolff@muse.ai](mailto:wolff@muse.ai)
-- **问题反馈与建议**：[GitHub Issues](https://github.com/lwolf4713/CloudDeck/issues)
+- **问题反馈 / 功能建议**：[GitHub Issues](https://github.com/lwolf4713/CloudDeck/issues)
+- **联系邮箱**：[wolff@muse.ai](mailto:wolff@muse.ai)
 - **开源协议**：[MIT License](LICENSE)
-
----
-
-> 仅展示当前最新版本 **v1.6**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。

@@ -59,14 +59,14 @@ test("v1.6 UI includes narrow-window, keyboard-focus and reduced-motion support"
 });
 
 
-test("release metadata is aligned on v1.6", () => {
+test("release metadata is aligned on v1.8", () => {
   const api = fs.readFileSync("api.go", "utf8");
   const installer = fs.readFileSync("packaging/windows/CloudDeck.iss", "utf8");
   const readme = fs.readFileSync("README.md", "utf8");
-  assert.ok(api.includes('const AppVersion = "1.6"'));
-  assert.ok(fs.readFileSync("web/app.js", "utf8").includes('version: "1.6"'));
-  assert.ok(installer.includes('#define MyAppVersion "1.6"'));
-  assert.ok(installer.includes("VersionInfoVersion=1.6.0.0"));
+  assert.ok(api.includes('const AppVersion = "1.8"'));
+  assert.ok(fs.readFileSync("web/app.js", "utf8").includes('version: "1.8"'));
+  assert.ok(installer.includes('#define MyAppVersion "1.8"'));
+  assert.ok(installer.includes("VersionInfoVersion=1.8.0.0"));
   assert.ok(readme.includes("github.com/lwolf4713/CloudDeck/releases"));
 });
 
@@ -96,4 +96,15 @@ test("v1.6 dashboard view includes drive health, quota and transfer metrics", ()
   assert.ok(code.includes("updateDashboardTransferStats"));
   assert.ok(css.includes(".dashboard-drive-grid"));
   assert.ok(css.includes(".dash-health.offline"));
+});
+
+test("v18.js parses cleanly, registers v1.8 views, and has zero inline handlers for strict CSP", () => {
+  const code = fs.readFileSync("web/v18.js", "utf8");
+  new vm.Script(code, { filename: "web/v18.js" });
+  assert.ok(code.includes("window.__CD_V18"), "v18 hook must exist");
+  assert.ok(code.includes("/api/system/metrics"), "system monitor must exist");
+  assert.ok(code.includes("/api/automation/rules"), "automation rules UI must exist");
+  assert.ok(code.includes("/api/backups/plans"), "backup plans UI must exist");
+  assert.ok(code.includes("/api/alerts"), "alerts UI must exist");
+  assert.ok(!/\son(click|error|change|submit)\s*=/i.test(code), "v18.js must not contain inline event attributes");
 });

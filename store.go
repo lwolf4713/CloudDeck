@@ -26,8 +26,10 @@ type AppSettings struct {
 	DefaultDownloadDir string `json:"defaultDownloadDir"`
 	MaxConcurrent      int    `json:"maxConcurrent"`
 	SpeedLimitKBps     int    `json:"speedLimitKBps"` // 0 = unlimited
-	AutoLockMinutes    int    `json:"autoLockMinutes"`
-	Autostart          bool   `json:"autostart"`
+	AutoLockMinutes      int    `json:"autoLockMinutes"`
+	Autostart            bool   `json:"autostart"`
+	RecycleRetentionDays int    `json:"recycleRetentionDays"`
+	MaxVersionsPerFile   int    `json:"maxVersionsPerFile"`
 }
 
 type StoreData struct {
@@ -35,8 +37,9 @@ type StoreData struct {
 	Stars     map[string]bool     `json:"stars"`     // key: driveID + ":" + path
 	Tags      []TagDef            `json:"tags"`
 	FileTags  map[string][]string `json:"fileTags"`  // key: driveID + ":" + path -> tag IDs
-	SyncTasks []SyncTask          `json:"syncTasks"`
-	Transfers []TransferRecord    `json:"transfers"`
+	SyncTasks        []SyncTask       `json:"syncTasks"`
+	Transfers        []TransferRecord `json:"transfers"`
+	PendingTransfers []TransferRecord `json:"pendingTransfers,omitempty"`
 }
 
 type Store struct {
@@ -428,6 +431,12 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	if st.AutoLockMinutes < 1 {
 		st.AutoLockMinutes = 15
 	}
+	if st.RecycleRetentionDays < 1 {
+		st.RecycleRetentionDays = 30
+	}
+	if st.MaxVersionsPerFile < 1 {
+		st.MaxVersionsPerFile = 5
+	}
 	if st.Theme != "dark" {
 		st.Theme = "light"
 	}
@@ -732,4 +741,27 @@ func (s *Store) ClearTransferHistory() error {
 		return err
 	}
 	return nil
+}
+
+func (s *Store) SavePendingTransfers(recs []TransferRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := make([]TransferRecord, len(recs))
+	copy(cp, recs)
+	if len(cp) > 100 {
+		cp = cp[:100]
+	}
+	prev := s.data.PendingTransfers
+	s.data.PendingTransfers = cp
+	if err := s.saveStateLocked(); err != nil {
+		s.data.PendingTransfers = prev
+	}
+}
+
+func (s *Store) ListPendingTransfers() []TransferRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]TransferRecord, len(s.data.PendingTransfers))
+	copy(out, s.data.PendingTransfers)
+	return out
 }
