@@ -530,15 +530,54 @@ func (d *Open115Driver) Upload(ctx context.Context, filePath string, r io.Reader
 }
 
 func (d *Open115Driver) Rename(ctx context.Context, oldPath, newPath string) error {
-	fid, err := d.resolveID(ctx, oldPath)
+	oldClean, err := CleanRemotePath(oldPath)
 	if err != nil {
 		return err
 	}
-	_, err = d.apiDo(ctx, http.MethodPost, "/open/ufile/update", nil, url.Values{
+	newClean, err := CleanRemotePath(newPath)
+	if err != nil {
+		return err
+	}
+	fid, err := d.resolveID(ctx, oldClean)
+	if err != nil {
+		return err
+	}
+	if _, err := d.apiDo(ctx, http.MethodPost, "/open/ufile/update", nil, url.Values{
 		"file_id":   {fid},
-		"file_name": {path.Base(newPath)},
-	})
-	return err
+		"file_name": {path.Base(newClean)},
+	}); err != nil {
+		return err
+	}
+	d.renameCachePrefix(oldClean, newClean)
+	return nil
+}
+
+// renameCachePrefix 将旧路径及其子路径的缓存键迁移到新路径。
+func (d *Open115Driver) renameCachePrefix(oldClean, newClean string) {
+	migrate := func(m map[string]string) {
+		if m == nil {
+			return
+		}
+		prefix := oldClean + "/"
+		updates := make(map[string]string)
+		for k, v := range m {
+			if k == oldClean {
+				delete(m, k)
+				updates[newClean] = v
+			} else if strings.HasPrefix(k, prefix) {
+				delete(m, k)
+				updates[newClean+strings.TrimPrefix(k, oldClean)] = v
+			}
+		}
+		for k, v := range updates {
+			m[k] = v
+		}
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	migrate(d.pathToID)
+	migrate(d.pathToPick)
+	migrate(d.pathToSHA1)
 }
 
 func (d *Open115Driver) Move(ctx context.Context, srcPath, dstPath string) error {

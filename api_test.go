@@ -68,7 +68,8 @@ func TestAPIAuthRangeThumbBatchRenameAndTrash(t *testing.T) {
 
 	// 3. Thumbnail generation
 	thRes := doReq(http.MethodGet, "/api/thumb?driveId="+drvCfg.ID+"&path=/photo.png", nil)
-	if thRes.StatusCode != http.StatusOK || thRes.Header.Get("Content-Type") != "image/png" {
+	// Opaque source thumbnails are encoded as JPEG (v1.3); Content-Type must match the bytes.
+	if thRes.StatusCode != http.StatusOK || thRes.Header.Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("thumb failed: status=%d ct=%s", thRes.StatusCode, thRes.Header.Get("Content-Type"))
 	}
 	thRes.Body.Close()

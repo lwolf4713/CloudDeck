@@ -6,7 +6,7 @@
 
 **全能网盘桌面客户端 · 115 开放 API / WebDAV / OpenList / S3 / 本地**
 
-![Version](https://img.shields.io/badge/version-v1.2-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.3-2563EB?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2064--bit-0F766E?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6D56A6?style=flat-square)
 ![Language](https://img.shields.io/badge/UI-简体中文-C8760C?style=flat-square)
@@ -15,14 +15,14 @@
 
 ---
 
-## 核心特性（v1.2）
+## 核心特性（v1.3）
 
 | 模块 | 能力说明 |
 | --- | --- |
 | **多网盘接入** | 接入 115 官方开放平台（OAuth2，支持列表/搜索/回收站全量分页与 SHA-1 哈希直用）、WebDAV（OpenList / Alist / 群晖 / 绿联等 NAS）、S3 兼容对象存储（Cloudflare R2 / MinIO 等）以及本地磁盘，在同一窗口里切换与浏览。 |
-| **文件管理** | 网格 / 列表 / 紧凑视图，前进、后退、上级目录，搜索、排序、新建文件夹、上传与拖拽上传；左侧提供可展开的目录树。 |
-| **云相册与预览** | 图片按时间线浏览；支持图片、视频、音频、PDF、Markdown、代码与 `.nfo` 预览。选中文件按 **Space** 快看，`←` / `→` 切换。 |
-| **影视海报墙** | 自动识别片名、年份、`S01E01` 集数，以及 `4K` / `1080P` / `HDR` / `DV` / `HEVC` / `REMUX` / 蓝光 / 中字等画质徽标；读取同目录海报和 `.nfo` 的评分、简介。 |
+| **文件管理** | 网格 / 列表 / 紧凑视图，前进、后退、上级目录，搜索、排序、新建文件夹、上传与拖拽上传；左侧提供可展开的目录树。网格文件名最多显示两行，搜索框加宽，避免长文件名和提示文字被截断。 |
+| **云相册与预览** | 缩略图使用双线性缩放，不透明图片输出 JPEG、带透明通道的图片保留 PNG，`/api/thumb` 按实际格式返回 Content-Type。图片按时间线浏览；支持图片、视频、音频、PDF、Markdown、代码与 `.nfo` 预览。选中文件按 **Space** 快看，`←` / `→` 切换。 |
+| **影视海报墙** | 自动识别片名、年份、`S01E01` 集数，以及 `4K` / `1080P` / `HDR` / `DV` / `HEVC` / `REMUX` / 蓝光 / 中字等画质徽标；读取同目录海报和 `.nfo` 的评分、简介。片名会保留 `(Director's Cut)`、`(Remastered)` 等版本信息；没有封面时显示居中的大字片名和年份。 |
 | **外部播放器与字幕** | 一键调用 PotPlayer、MPV、VLC、IINA、nPlayer，支持复制直链与导出 `.m3u` 播放列表（独立短效只读流令牌，不暴露主鉴权令牌）；同目录 `.srt` / `.ass` / `.vtt` 字幕自动识别 **GBK / GB18030 / Big5 / UTF-16** 转 UTF-8 并微调时间轴。 |
 | **查重与空间分析** | 按「大小 + SHA-256」或「文件名 + 大小」查找重复文件，智能勾选后移入回收站；空间分析展示分类占比、大文件夹与大文件。 |
 | **整理与批量重命名** | 空文件夹清理、子目录扁平化（先预演再执行）；正则捕获组、剧集模板、清理广告标签与实时重命名预览。 |
@@ -51,7 +51,7 @@
 
 ## 下载与快速开始
 
-前往 [**GitHub Releases (v1.2)**](https://github.com/lwolf4713/CloudDeck/releases/tag/v1.2) 下载 Windows 版本（附带 `SHA256SUMS.txt`）：
+前往 [**GitHub Releases (v1.3)**](https://github.com/lwolf4713/CloudDeck/releases/tag/v1.3) 下载 Windows 版本（附带 `SHA256SUMS.txt`）：
 
 | 形式 | 文件 | 说明 |
 | --- | --- | --- |
@@ -141,4 +141,4 @@ Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（
 
 ---
 
-> 仅展示当前最新版本 **v1.2**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。
+> 仅展示当前最新版本 **v1.3**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。

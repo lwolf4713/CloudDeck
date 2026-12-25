@@ -145,7 +145,7 @@
             ${m.rating ? `<div class="poster-rating">★ ${esc(m.rating)}</div>` : ""}
             ${posterUrl
               ? `<img src="${posterUrl}" alt="${esc(title)}" loading="lazy" />`
-              : `<div class="poster-fallback"><div class="big-ic">${fileIcon(it)}</div><div style="font-size:12px;opacity:0.85;">${esc(title)}</div></div>`}
+              : `<div class="poster-fallback"><div class="big-ic">${fileIcon(it)}</div><div class="poster-fallback-title">${esc(title)}</div>${m.year ? `<div class="poster-fallback-year">${esc(m.year)}</div>` : ""}</div>`}
             <div class="poster-hover-bar">
               <button class="btn btn-sm btn-primary" data-p-open="${esc(it.path)}">${it.isDir ? "📂 进入" : "▶ 播放"}</button>
               ${it.category === "video" ? `<button class="btn btn-sm btn-tonal" data-p-pot="${esc(it.path)}" title="用 PotPlayer 播放">📺 Pot</button>

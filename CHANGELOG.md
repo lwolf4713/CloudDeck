@@ -4,6 +4,16 @@
 
 版本号采用两位编号（如 `v1.1`），不再追加末尾的 `.0`。
 
+## [v1.3] - 2026-12-25
+
+### 细节与界面优化
+- **115 重命名缓存迁移（`drivers/open115.go`）**：重命名成功后同步迁移 `pathToID`、`pathToPick`、`pathToSHA1` 中的旧路径及其子路径，避免随后播放、下载或再次重命名命中旧路径；接口失败时不改缓存。同名前缀的兄弟目录（如 `/Movies2`）不会被误迁移。
+- **海报墙片名（`tools_v11.go`）**：`ParseMediaFilename` 复用 `cleanAdBrackets`，保留 `(Director's Cut)`、`(Remastered)` 等版本括号；按年份截断时去掉残留的 `(`，例如 `Dune.Part.Two.(2024)` 显示为 `Dune Part Two`。
+- **缩略图（`thumb.go` / `api.go`）**：改为双线性缩放。不透明图片编码为 JPEG（质量 82），含半透明像素时保留 PNG；缓存改为原子写入。`/api/thumb` 用 `http.DetectContentType` 返回与实际字节一致的 `image/jpeg` 或 `image/png`，不再固定写成 `image/png`。旧版已缓存的 PNG 缩略图仍可继续使用。
+- **搜索框（`web/index.html` / `web/i18n.js` / `web/styles.css`）**：中文占位文字改为「搜索文件 / 后缀...」，搜索框默认宽度 210px，聚焦时扩展到 240px，避免窄窗口截断。
+- **网格与侧栏（`web/styles.css`）**：网格文件名最多两行并保持卡片高度一致；侧栏导航更紧凑，给目录树留出更多可见行。
+- **海报墙无封面样式（`web/v11.js` / `web/styles.css`）**：无封面时居中显示大字片名和年份，不再使用内联样式，严格 CSP（`script-src 'self'`）保持干净。
+
 ## [v1.2] - 2026-12-25
 
 ### 安全与数据可靠性修复（P0）

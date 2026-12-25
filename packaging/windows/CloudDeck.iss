@@ -1,8 +1,8 @@
-; CloudDeck (云匣) v1.2 Inno Setup 6 Installer Script
+; CloudDeck (云匣) v1.3 Inno Setup 6 Installer Script
 ; Supports custom install dir, default desktop shortcut, auto-close overwrite upgrade, and clean uninstall.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2"
+  #define MyAppVersion "1.3"
 #endif
 
 #define MyAppName "CloudDeck 云匣"
@@ -39,8 +39,8 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=1.2.0.0
-VersionInfoProductVersion=1.2
+VersionInfoVersion=1.3.0.0
+VersionInfoProductVersion=1.3
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"

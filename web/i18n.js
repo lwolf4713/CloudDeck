@@ -18,7 +18,7 @@ window.CLOUDDECK_I18N = {
     catArchive: "压缩包",
     tags: "自定义标签",
     settings: "系统设置",
-    searchPh: "搜索文件名、扩展名...",
+    searchPh: "搜索文件 / 后缀...",
     newFolder: "新建文件夹",
     upload: "上传文件",
     dropTitle: "释放文件即可上传到当前目录",

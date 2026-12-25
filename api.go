@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-const AppVersion = "1.2"
+const AppVersion = "1.3"
 
 type EnrichedFileEntry struct {
 	drivers.FileEntry
@@ -1116,7 +1116,11 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "thumbnail unavailable", http.StatusUnsupportedMediaType)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
+	ct := http.DetectContentType(thumb)
+	if ct != "image/jpeg" && ct != "image/png" {
+		ct = "application/octet-stream"
+	}
+	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	_, _ = w.Write(thumb)
 }

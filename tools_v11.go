@@ -86,11 +86,13 @@ func ParseMediaFilename(name string) MediaMeta {
 			seen[q.label] = true
 		}
 	}
-	clean := reBracketed.ReplaceAllString(stem, " ")
+	// 复用 cleanAdBrackets 保留 (2024)/(1999) 和 (Director's Cut)/(Remastered) 等信息
+	clean := cleanAdBrackets(stem)
+	// 若括号外不含年份再做常规分隔符替换；截断年份时同时清理遗留的孤立 "("
 	clean = strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(clean)
 	if meta.Year != "" {
 		if idx := strings.Index(clean, meta.Year); idx > 0 {
-			clean = clean[:idx]
+			clean = strings.TrimRight(clean[:idx], " (([【")
 		}
 	}
 	clean = strings.Join(strings.Fields(clean), " ")
