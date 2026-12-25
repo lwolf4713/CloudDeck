@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-const AppVersion = "1.8"
+const AppVersion = "1.9"
 
 type EnrichedFileEntry struct {
 	drivers.FileEntry
@@ -37,21 +37,23 @@ type EnrichedFileEntry struct {
 }
 
 type Server struct {
-	store        *Store
-	vault        *VaultManager
-	transfers    *TransferManager
-	syncEng      *SyncEngine
-	sysmon       *SystemMonitor
-	versions     *VersionManager
-	alerts       *AlertCenter
-	organizer    *SmartOrganizer
-	backups      *BackupManager
-	automation   *AutomationEngine
-	authToken    string
-	baseURL      string
-	mu           sync.RWMutex
-	drvCache     map[string]drivers.Driver
-	streamTokens map[string]time.Time
+	plugins       *PluginRegistry
+	store         *Store
+	vault         *VaultManager
+	transfers     *TransferManager
+	syncEng       *SyncEngine
+	automation    *AutoEngine
+	index         *DataIndex
+	platform      *Platform
+	authToken     string
+	baseURL       string
+	mu            sync.RWMutex
+	drvCache      map[string]drivers.Driver
+	streamTokens  map[string]time.Time
+	revealFolder  func(string) error
+	desktopMode   bool
+	mediaGrants   map[string]mediaGrant
+	transcodeSlot chan struct{}
 }
 
 func NewServer(store *Store, authToken string) *Server {
@@ -62,34 +64,14 @@ func NewServer(store *Store, authToken string) *Server {
 		authToken:    authToken,
 		drvCache:     map[string]drivers.Driver{},
 		streamTokens: map[string]time.Time{},
+		mediaGrants:  map[string]mediaGrant{}, transcodeSlot: make(chan struct{}, 1),
 	}
-	s.sysmon = NewSystemMonitor(store.DataDir())
-	s.versions = NewVersionManager(store.DataDir(), store)
-	s.alerts = NewAlertCenter(store.DataDir())
 	s.transfers = NewTransferManager(store, s.getDriver)
 	s.syncEng = NewSyncEngine(store, s.getDriver)
-	s.syncEng.AttachSafety(s.versions, s.alerts)
-	s.organizer = NewSmartOrganizer(store.DataDir(), s.getDriver, s.versions, s.alerts)
-	s.backups = NewBackupManager(store.DataDir(), s.getDriver, s.alerts)
-	s.automation = NewAutomationEngine(store.DataDir(), s.getDriver, s.transfers, s.backups, s.versions, s.alerts)
-	s.backups.SetFailureHook(func(planID, errMsg string) {
-		s.automation.OnTaskFailed("backup", planID, errMsg)
-	})
-	s.transfers.SetHooks(
-		func(ctx context.Context, driveID, vpath, reason string) {
-			if drv, err := s.getDriver(driveID); err == nil {
-				_, _ = s.versions.SnapshotFromDriver(ctx, drv, driveID, vpath, reason)
-			}
-		},
-		func(rec TransferRecord) {
-			if rec.Status == "completed" && rec.Direction == "upload" {
-				s.automation.OnFileUploaded(rec.DriveID, rec.RemotePath, rec.TotalBytes)
-			} else if rec.Status == "failed" {
-				s.alerts.Emit("warning", "transfer", "传输任务失败: "+rec.FileName, rec.Error, rec.DriveID)
-				s.automation.OnTaskFailed("transfer", rec.ID, rec.Error)
-			}
-		},
-	)
+	s.automation = NewAutoEngine(store, s.getDriver)
+	s.index = NewDataIndex(store, s.getDriver)
+	s.platform = newPlatform(s)
+	s.plugins = newPluginRegistry(store.DataDir())
 	return s
 }
 
@@ -162,11 +144,11 @@ func (s *Server) resolveDefaultDriveID(driveID string) (string, error) {
 }
 
 func (s *Server) Close() {
-	if s.automation != nil {
-		s.automation.Stop()
+	if s.index != nil {
+		s.index.Close()
 	}
-	if s.backups != nil {
-		s.backups.Stop()
+	if s.automation != nil {
+		s.automation.Close()
 	}
 	if s.transfers != nil {
 		s.transfers.Close()
@@ -223,7 +205,11 @@ func (s *Server) Handler() http.Handler {
 			return
 		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-			raw, err := fs.ReadFile(sub, "index.html")
+			name := "index.html"
+			if s.store.GetSettings().Language == "en" {
+				name = "en-index.html"
+			}
+			raw, err := fs.ReadFile(sub, name)
 			if err != nil {
 				http.Error(w, "missing index.html", http.StatusInternalServerError)
 				return
@@ -252,29 +238,34 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
+	api("/api/platform/admin", requireMethod(http.MethodGet, s.platform.admin))
+	api("/api/platform/users", requireMethod(http.MethodPost, s.platform.users))
+	api("/api/player/open", requireMethod(http.MethodPost, s.handlePlayerOpen))
+	api("/api/media/link", requireMethod(http.MethodPost, s.handleMediaLink))
+	api("/api/media/status", requireMethod(http.MethodGet, s.handleMediaStatus))
+	api("/api/media/transcode", requireMethod(http.MethodGet, s.handleMediaTranscode))
+	api("/api/extensions", requireMethods([]string{http.MethodGet, http.MethodPost}, s.plugins.handle))
+	api("/api/update/check", requireMethod(http.MethodGet, s.handleUpdateCheck))
+	api("/api/platform/plugins", requireMethod(http.MethodPost, s.platform.plugins))
+	api("/api/data/index", requireMethod(http.MethodGet, s.handleIndexStatus))
+	api("/api/data/index/build", requireMethod(http.MethodPost, s.handleIndexBuild))
+	api("/api/data/index/cancel", requireMethod(http.MethodPost, s.handleIndexCancel))
+	api("/api/data/search", requireMethod(http.MethodGet, s.handleIndexSearch))
+	api("/api/data/folders", s.handleIndexFolders)
+	api("/api/data/versions", requireMethod(http.MethodGet, s.handleVersions))
+	api("/api/automation", requireMethod(http.MethodGet, s.handleAutoState))
+	api("/api/automation/rules", s.handleAutoRules)
+	api("/api/automation/preview", requireMethod(http.MethodPost, s.handleAutoPreview))
+	api("/api/automation/run", requireMethod(http.MethodPost, s.handleAutoRun))
+	api("/api/automation/cancel", requireMethod(http.MethodPost, s.handleAutoCancel))
+	api("/api/automation/cleanup", requireMethod(http.MethodPost, s.handleAutoCleanup))
+	api("/api/automation/verify", requireMethod(http.MethodPost, s.handleAutoVerify))
+	api("/api/automation/restore", requireMethod(http.MethodPost, s.handleAutoRestore))
+	api("/api/automation/remove-snapshot", requireMethod(http.MethodPost, s.handleAutoRemoveSnapshot))
 	api("/api/bootstrap", requireMethod(http.MethodGet, s.handleBootstrap))
 	api("/api/dashboard", requireMethod(http.MethodGet, s.handleDashboard))
-	api("/api/system/metrics", requireMethod(http.MethodGet, s.handleSystemMetrics))
 	api("/api/search/global", requireMethod(http.MethodGet, s.handleGlobalSearch))
-	api("/api/categories/summary", requireMethod(http.MethodGet, s.handleCategoriesSummary))
-	api("/api/media/all", requireMethod(http.MethodGet, s.handleUnifiedMedia))
-	api("/api/files/cross-transfer", requireMethod(http.MethodPost, s.handleCrossTransfer))
-	api("/api/versions", requireMethod(http.MethodGet, s.handleVersions))
-	api("/api/versions/restore", requireMethod(http.MethodPost, s.handleVersionRestore))
-	api("/api/versions/", requireMethod(http.MethodDelete, s.handleVersionDelete))
-	api("/api/recycle/policy", s.handleRecyclePolicy)
-	api("/api/organizer/smart", requireMethod(http.MethodPost, s.handleSmartOrganize))
-	api("/api/organizer/runs", requireMethod(http.MethodGet, s.handleSmartOrganizeRuns))
-	api("/api/organizer/undo", requireMethod(http.MethodPost, s.handleSmartOrganizeUndo))
-	api("/api/backups/plans", s.handleBackupPlans)
-	api("/api/backups/plans/", s.handleBackupPlanItem)
-	api("/api/automation/rules", s.handleAutomationRules)
-	api("/api/automation/rules/", s.handleAutomationRuleItem)
-	api("/api/automation/runs/", s.handleAutomationRunItem)
-	api("/api/tools/duplicates/cross", requireMethod(http.MethodGet, s.handleCrossDuplicates))
-	api("/api/alerts", requireMethod(http.MethodGet, s.handleAlerts))
-	api("/api/alerts/resolve", requireMethod(http.MethodPost, s.handleAlertResolve))
-	api("/api/audit/logs", requireMethod(http.MethodGet, s.handleAuditLogs))
+	api("/api/system/monitor", requireMethod(http.MethodGet, s.handleSystemMonitor))
 	api("/api/drives", s.handleDrives)
 	api("/api/drives/test", requireMethod(http.MethodPost, s.handleDriveTest))
 	api("/api/drives/", s.handleDriveItem)
@@ -306,6 +297,7 @@ func (s *Server) Handler() http.Handler {
 	api("/api/trash/empty", requireMethod(http.MethodPost, s.handleTrashEmpty))
 
 	api("/api/transfers", requireMethod(http.MethodGet, s.handleTransfers))
+	api("/api/transfers/cross", requireMethod(http.MethodPost, s.handleCrossDrive))
 	api("/api/transfers/download", requireMethod(http.MethodPost, s.handleTransferDownload))
 	api("/api/transfers/history", requireMethod(http.MethodDelete, s.handleTransferHistory))
 	api("/api/transfers/", requireMethod(http.MethodPost, s.handleTransferAction))
@@ -402,7 +394,7 @@ func isQueryTokenAllowed(r *http.Request) bool {
 		return false
 	}
 	switch r.URL.Path {
-	case "/api/stream", "/api/thumb", "/api/subtitle/vtt":
+	case "/api/stream", "/api/thumb", "/api/subtitle/vtt", "/api/media/transcode":
 		return true
 	default:
 		return false
@@ -452,7 +444,7 @@ func (s *Server) checkAuth(r *http.Request) bool {
 			if subtle.ConstantTimeCompare([]byte(q), []byte(s.authToken)) == 1 {
 				return true
 			}
-			if s.isValidStreamToken(q) {
+			if r.URL.Path != "/api/media/transcode" && (s.isValidStreamToken(q) || s.validMediaLink(r, q)) {
 				return true
 			}
 		}
@@ -472,18 +464,10 @@ func decodeJSON(r *http.Request, out any) error {
 
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	drives := s.store.ListDrives(true)
-	quotas := map[string]drivers.QuotaInfo{}
-	for _, d := range drives {
-		if drv, err := s.getDriver(d.ID); err == nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-			if q, err := drv.Quota(ctx); err == nil {
-				quotas[d.ID] = q
-			}
-			cancel()
-		}
-	}
+	quotas := map[string]drivers.QuotaInfo{} // Never wait for remote providers before opening the UI.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":  AppVersion,
+		"desktop":  s.desktopMode,
 		"drives":   drives,
 		"quotas":   quotas,
 		"settings": s.store.GetSettings(),
@@ -572,9 +556,10 @@ sendJobs:
 			activeCount++
 			if t.Status == "running" {
 				runningCount++
-				if t.Direction == "upload" {
+				if t.Direction == "upload" || t.Direction == "cross" {
 					uploadBps += t.SpeedBps
-				} else {
+				}
+				if t.Direction == "download" || t.Direction == "cross" {
 					downloadBps += t.SpeedBps
 				}
 			}
@@ -582,36 +567,13 @@ sendJobs:
 			failedCount++
 		}
 	}
-	for _, res := range results {
-		if res.Quota != nil && res.Quota.Total > 0 {
-			freePct := float64(res.Quota.Free) / float64(res.Quota.Total) * 100.0
-			if freePct < 10.0 && s.alerts != nil {
-				s.alerts.Emit("warning", "storage", "网盘可用空间不足 10%: "+res.Name,
-					fmt.Sprintf("剩余 %.1f%%，请及时清理或归档", freePct), res.ID)
-			}
-		}
-	}
-	var alertSum AlertSummary
-	if s.alerts != nil {
-		alertSum = s.alerts.Summary()
-	}
-	backupPlans := s.backups.ListPlans()
-	backupReports := s.backups.ListReports()
-	backupHealth := "none"
-	if len(backupReports) > 0 {
-		backupHealth = backupReports[0].Health
-	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"drives": results,
-		"alerts": alertSum,
 		"summary": map[string]any{
 			"driveCount": len(results), "onlineCount": countDashboardStatus(results, "online"),
 			"offlineCount": countDashboardStatus(results, "offline"), "activeTransfers": activeCount,
 			"runningTransfers": runningCount, "failedTransfers": failedCount,
 			"completedTransfers": len(history), "uploadBps": uploadBps, "downloadBps": downloadBps,
-			"unresolvedAlerts": alertSum.Unresolved, "criticalAlerts": alertSum.Critical,
-			"backupPlans": len(backupPlans), "backupHealth": backupHealth,
-			"versionSnapshots": len(s.versions.List("", "")), "automationRules": len(s.automation.ListRules()),
 		},
 		"checkedAt": time.Now().UTC(),
 	})
@@ -899,6 +861,7 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 		Items []EnrichedFileEntry `json:"items"`
 	}
 	now := time.Now()
+	english := s.store.GetSettings().Language == "en"
 	groupMap := map[string]*PhotoGroup{}
 	var order []string
 	for _, it := range items {
@@ -906,10 +869,19 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 		var label string
 		if lt.Year() == now.Year() && lt.YearDay() == now.YearDay() {
 			label = "今天"
+			if english {
+				label = "Today"
+			}
 		} else if lt.Year() == now.Year() && lt.Month() == now.Month() {
 			label = "本月"
+			if english {
+				label = "This month"
+			}
 		} else {
 			label = fmt.Sprintf("%d年%02d月", lt.Year(), lt.Month())
+			if english {
+				label = lt.Format("January 2006")
+			}
 		}
 		g, ok := groupMap[label]
 		if !ok {
@@ -1098,9 +1070,32 @@ func (s *Server) handleBatchRename(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type TransferFailure struct {
+	File  string `json:"file"`
+	Error string `json:"error"`
+}
+
+func writeTransferBatch(w http.ResponseWriter, records []TransferRecord, failed []TransferFailure) {
+	if records == nil {
+		records = []TransferRecord{}
+	}
+	if failed == nil {
+		failed = []TransferFailure{}
+	}
+	status := http.StatusOK
+	result := map[string]any{"ok": len(failed) == 0, "transfers": records, "failures": failed}
+	if len(records) == 0 && len(failed) > 0 {
+		status = http.StatusBadRequest
+		result["error"] = fmt.Sprintf("%d 个文件未加入队列：%s", len(failed), failed[0].Error)
+	}
+	writeJSON(w, status, result)
+}
+func safeUploadFilename(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
 	defer func() {
@@ -1108,70 +1103,95 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 			_ = r.MultipartForm.RemoveAll()
 		}
 	}()
-	driveID := r.FormValue("driveId")
-	if resolved, err := s.resolveDefaultDriveID(driveID); err == nil {
-		driveID = resolved
-	}
-	if cfg, ok := s.store.GetDrive(driveID); ok && cfg.Type == "open115" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": "当前 115 开放平台直连驱动暂不支持上传（需要官方开发者 upload_token 分片上传权限）；请改用 OpenList WebDAV 挂载或 115 官方客户端",
-		})
+	driveID, err := s.resolveDefaultDriveID(r.FormValue("driveId"))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
-	targetDir := r.FormValue("path")
-	if targetDir == "" {
-		targetDir = "/"
+	drv, err := s.getDriver(driveID)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, ok := drv.(drivers.NewFileWriter); !ok {
+		writeJSON(w, 400, map[string]string{"error": "此网盘不支持安全上传，请使用兼容的本地/WebDAV/S3 挂载"})
+		return
+	}
+	targetDir, err := drivers.CleanRemotePath(r.FormValue("path"))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "目标目录无效"})
+		return
 	}
 	files := r.MultipartForm.File["files"]
 	if len(files) == 0 {
-		if fh, ok := r.MultipartForm.File["file"]; ok {
-			files = fh
-		}
+		files = r.MultipartForm.File["file"]
 	}
-	if len(files) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no files uploaded"})
+	if len(files) == 0 || len(files) > 100 {
+		writeJSON(w, 400, map[string]string{"error": "每批请选择 1–100 个文件"})
 		return
 	}
 	stagedDir := filepath.Join(s.store.DataDir(), "staging")
-	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建暂存目录失败"})
+	if err = os.MkdirAll(stagedDir, 0700); err != nil {
+		writeJSON(w, 500, map[string]string{"error": "创建暂存目录失败"})
 		return
 	}
 	var records []TransferRecord
+	var failed []TransferFailure
 	for _, fh := range files {
-		src, err := fh.Open()
-		if err != nil {
+		name := fh.Filename
+		addFail := func(e error) { failed = append(failed, TransferFailure{name, e.Error()}) }
+		if !safeUploadFilename(name) {
+			addFail(errors.New("文件名无效"))
 			continue
 		}
-		rid, rerr := randomHexStrict(6)
-		if rerr != nil {
-			src.Close()
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
-			return
-		}
-		tmpPath := filepath.Join(stagedDir, "ul-"+rid+"-"+filepath.Base(fh.Filename))
-		dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			src.Close()
+		if r.Context().Err() != nil {
+			addFail(r.Context().Err())
 			continue
 		}
-		n, copyErr := io.Copy(dst, src)
+		remotePath := path.Join(targetDir, name)
+		// Avoid overwrites and pointless staging; UploadNew also atomically checks at execution for supported drivers.
+		if _, e := drv.Stat(r.Context(), remotePath); e == nil {
+			addFail(errors.New("目标已存在，不会覆盖"))
+			continue
+		} else if !errors.Is(e, drivers.ErrNotFound) {
+			addFail(e)
+			continue
+		}
+		src, e := fh.Open()
+		if e != nil {
+			addFail(e)
+			continue
+		}
+		dst, e := os.CreateTemp(stagedDir, "ul-*")
+		if e != nil {
+			src.Close()
+			addFail(e)
+			continue
+		}
+		tmpPath := dst.Name()
+		n, copyErr := io.Copy(dst, &contextReader{ctx: r.Context(), r: src})
 		closeErr := dst.Close()
 		src.Close()
-		if copyErr != nil || closeErr != nil {
+		if copyErr != nil || closeErr != nil || n != fh.Size {
 			_ = os.Remove(tmpPath)
+			if copyErr != nil {
+				addFail(copyErr)
+			} else if closeErr != nil {
+				addFail(closeErr)
+			} else {
+				addFail(errors.New("文件暂存大小不一致"))
+			}
 			continue
 		}
-		remotePath := path.Join(targetDir, filepath.Base(fh.Filename))
-		rec, err := s.transfers.EnqueueUpload(driveID, remotePath, tmpPath, n)
-		if err != nil {
+		rec, e := s.transfers.EnqueueStagedUpload(driveID, remotePath, tmpPath, n)
+		if e != nil {
 			_ = os.Remove(tmpPath)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-			return
+			addFail(e)
+			continue
 		}
 		records = append(records, rec)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfers": records})
+	writeTransferBatch(w, records, failed)
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
@@ -1493,24 +1513,32 @@ func (s *Server) handleTransferDownload(w http.ResponseWriter, r *http.Request) 
 		LocalDir string   `json:"localDir"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(body.Paths) == 0 || len(body.Paths) > 100 {
+		writeJSON(w, 400, map[string]string{"error": "每批请选择 1–100 个文件"})
 		return
 	}
 	var out []TransferRecord
+	var failed []TransferFailure
 	for _, p := range body.Paths {
-		rec, err := s.transfers.EnqueueDownload(body.DriveID, p, body.LocalDir)
+		rec, err := s.transfers.EnqueueDownloadContext(r.Context(), body.DriveID, p, body.LocalDir)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
+			failed = append(failed, TransferFailure{p, err.Error()})
+			continue
 		}
 		out = append(out, rec)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfers": out})
+	writeTransferBatch(w, out, failed)
 }
 
 func (s *Server) handleTransferHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
-		_ = s.store.ClearTransferHistory()
+		if err := s.transfers.ClearHistory(); err != nil {
+			writeJSON(w, 500, map[string]string{"error": "无法保存完成记录变更：" + err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
 	}
@@ -1535,6 +1563,11 @@ func (s *Server) handleTransferAction(w http.ResponseWriter, r *http.Request) {
 		err = s.transfers.Cancel(id)
 	case "retry":
 		err = s.transfers.Retry(id)
+	case "forget":
+		err = s.transfers.Forget(id)
+	case "location", "reveal":
+		s.handleTransferLocation(w, r, id, action)
+		return
 	default:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown action"})
 		return
@@ -1767,12 +1800,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.SaveSettings(st); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			status := http.StatusInternalServerError
+			var ve settingValidationError
+			if errors.As(err, &ve) {
+				status = http.StatusBadRequest
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
 			return
 		}
-		s.transfers.UpdateLimits(st.MaxConcurrent, st.SpeedLimitKBps)
-		s.vault.SetAutoLockMinutes(st.AutoLockMinutes)
-		writeJSON(w, http.StatusOK, s.store.GetSettings())
+		saved := s.store.GetSettings()
+		s.transfers.UpdateLimits(saved.MaxConcurrent, saved.SpeedLimitKBps)
+		s.vault.SetAutoLockMinutes(saved.AutoLockMinutes)
+		writeJSON(w, http.StatusOK, saved)
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}

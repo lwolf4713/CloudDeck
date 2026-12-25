@@ -4,8 +4,9 @@
   const TOKEN = document.querySelector('meta[name="clouddeck-token"]')?.content || "";
 
   const state = {
-    version: "1.8",
+    version: "1.9",
     dashboard: null,
+ systemMonitor: null,
     drives: [],
     quotas: {},
     settings: { theme: "light", language: "zh-CN", maxConcurrent: 3, speedLimitKBps: 0, autoLockMinutes: 15 },
@@ -36,6 +37,7 @@
     trashItems: [],
     vaultFiles: [],
     pollTimer: null,
+    locatePending: null,
   };
 
   function esc(str) {
@@ -138,7 +140,7 @@
         if (bodyText) data = { error: bodyText.slice(0, 500) };
       }
       if (!resp.ok) {
-        throw new Error(data.error || data.message || ("HTTP " + resp.status));
+        const err = new Error(window.CLOUDDECK_SYSTEM_MESSAGE(data.error || data.message || ("HTTP " + resp.status))); err.data=data; throw err;
       }
       return data;
     } catch (err) {
@@ -162,6 +164,7 @@
   }
 
   function applyI18n() {
+    document.documentElement.lang=state.settings.language==="en"?"en":"zh-CN";
     const dict = (window.CLOUDDECK_I18N && window.CLOUDDECK_I18N[state.settings.language]) || window.CLOUDDECK_I18N["zh-CN"];
     document.querySelectorAll("[data-i18n]").forEach(el => {
       const k = el.getAttribute("data-i18n");
@@ -182,9 +185,10 @@
   async function bootstrap() {
     try {
       const data = await api("/api/bootstrap");
-      state.version = data.version || "1.0";
+      state.version = data.version || "1.9";
+      document.getElementById("brand-version").textContent="v"+state.version;state.desktop=!!data.desktop;
       state.drives = data.drives || [];
-      state.quotas = data.quotas || {};
+      state.quotas = data.quotas || {};quotaChecked.clear();
       state.settings = data.settings || state.settings;
       state.tags = data.tags || [];
       state.vault = data.vault || state.vault;
@@ -194,13 +198,24 @@
       applyTheme(state.settings.theme);
       applyI18n();
       renderSidebar();
-      await loadActiveView();
-      pollTransfers();
+      loadActiveView();
+      pollTransfers(); scheduleUpdateCheck();
     } catch (err) {
       toast("初始化失败: " + err.message, "error");
     }
   }
 
+  const quotaChecked=new Map(),quotaInflight=new Set();
+  function renderQuota(){
+    const q=state.quotas[state.activeDriveId],pctEl=document.getElementById("quota-pct"),fillEl=document.getElementById("quota-fill"),detEl=document.getElementById("quota-detail");
+    if(q&&q.total>0){const pct=Math.min(100,Math.round(q.used/q.total*100));pctEl.textContent=pct+"%";fillEl.style.width=pct+"%";detEl.textContent=`已用 ${fmtBytes(q.used)} / 共 ${fmtBytes(q.total)}`;}
+    else{pctEl.textContent="--";fillEl.style.width="0%";detEl.textContent="按需动态容量";}
+  }
+  async function refreshQuota(){
+    const id=state.activeDriveId;if(!id||quotaInflight.has(id)||Date.now()-(quotaChecked.get(id)||0)<60000)return;
+    quotaInflight.add(id);
+    try{state.quotas[id]=await api("/api/drives/"+encodeURIComponent(id)+"/quota",{timeoutMs:6000});}catch{}finally{quotaInflight.delete(id);quotaChecked.set(id,Date.now());if(id===state.activeDriveId)renderQuota();}
+  }
   function renderSidebar() {
     const dl = document.getElementById("drive-list");
     dl.innerHTML = state.drives.map(d => {
@@ -215,6 +230,7 @@
     dl.querySelectorAll(".drive-pill").forEach(btn => {
       btn.addEventListener("click", () => {
         state.activeDriveId = btn.dataset.driveId;
+        clearTimeout(searchDebounce);state.view="files"; state.category="all"; state.starredOnly=false; state.tagId="";state.search=""; document.getElementById("search-input").value="";state.locatePending=null;
         state.currentPath = "/";
         state.history = ["/"];
         state.historyIdx = 0;
@@ -233,20 +249,7 @@
       });
     });
 
-    const q = state.quotas[state.activeDriveId];
-    const pctEl = document.getElementById("quota-pct");
-    const fillEl = document.getElementById("quota-fill");
-    const detEl = document.getElementById("quota-detail");
-    if (q && q.total > 0) {
-      const pct = Math.min(100, Math.round((q.used / q.total) * 100));
-      pctEl.textContent = pct + "%";
-      fillEl.style.width = pct + "%";
-      detEl.textContent = `已用 ${fmtBytes(q.used)} / 共 ${fmtBytes(q.total)}`;
-    } else {
-      pctEl.textContent = "--";
-      fillEl.style.width = "0%";
-      detEl.textContent = "按需动态容量";
-    }
+    renderQuota(); refreshQuota();
 
     const tl = document.getElementById("tag-list");
     tl.innerHTML = state.tags.map(t => {
@@ -284,23 +287,34 @@
         isActive = v === state.view;
       }
       btn.classList.toggle("active", isActive);
+      if(isActive&&btn.closest("details"))btn.closest("details").open=true;
     });
   }
 
   async function loadActiveView() {
+    if(state.view!=="files")fileController?.abort();
+    if(state.view!=="dashboard")dashboardController?.abort();
+    document.documentElement.dataset.activeView=state.view;
     updateNavActive();
     updateBatchBar();
     renderBreadcrumbs();
     const ws = document.getElementById("workspace");
+    const globalView = ["global", "media"].includes(state.view);
+    const readOnlyUpload=state.drives.find(d=>d.id===state.activeDriveId)?.type==="open115";
+    for (const id of ["btn-upload", "btn-mkdir", "btn-remote-url"]) {const el=document.getElementById(id);el.disabled=state.view!=="files"||state.category!=="all"||state.starredOnly||!!state.tagId||!!state.search||(readOnlyUpload&&id!=="btn-mkdir");if(id==="btn-upload"||id==="btn-remote-url"){el.title=readOnlyUpload?"115 直连暂不支持上传，请使用已授权的 WebDAV 挂载":id==="btn-upload"?"上传文件":"远程下载";}}
+    for(const id of ["btn-back","btn-forward","btn-up"]) document.getElementById(id).disabled=state.view!=="files";
     if (state.view === "dashboard") await loadDashboard();
-    else if (state.view === "files") await loadFiles();
+    else if (globalView) await window.__CD_V17?.handleView(state.view, ws);
+    else if(state.view==="automation") await window.__CD_V18?.show(ws);
+    else if(state.view==="data") await window.__CD_V19?.show(ws);
+    else if(state.view==="platform") await window.__CD_V20?.show(ws);
+    else if (state.view === "files") {window.__CD_V11?.refreshFolderTree();await loadFiles();}
     else if (state.view === "photos") await loadPhotos();
     else if (state.view === "transfers") await loadTransfers();
     else if (state.view === "sync") await loadSync();
     else if (state.view === "vault") await loadVault();
     else if (state.view === "trash") await loadTrash();
     else if (state.view === "settings") renderSettings(ws);
-    else if (window.__CD_V18 && window.__CD_V18.handleView && await window.__CD_V18.handleView(state.view, ws)) { /* handled by v18 */ }
     else if (window.__CD_V11 && window.__CD_V11.handleView) await window.__CD_V11.handleView(state.view, ws);
   }
 
@@ -311,6 +325,11 @@
     if (state.view !== "files") {
       const titles = {
         dashboard: "▦ 总览仪表盘",
+ automation:"⚡ 自动化中心",
+ data:"▤ 数据管理中心",
+ platform:"◇ 平台管理",
+ global: "⌕ 全网盘搜索",
+ media: "▧ 跨盘媒体中心",
         photos: "🖼️ 云相册时间轴",
         transfers: "⇅ 传输中心",
         sync: "🔄 本地文件夹同步",
@@ -349,22 +368,35 @@
     });
   }
 
-  function navigateTo(p) {
+  function navigateTo(p,focusPath="") {
     state.view = "files";
     state.category = "all";
     state.starredOnly = false;
     state.tagId = "";
+    state.search = "";
+    document.getElementById("search-input").value = "";
     state.currentPath = p || "/";
+    state.locatePending=focusPath?{driveId:state.activeDriveId,path:state.currentPath,file:focusPath}:null;
     state.selected.clear();
     if (state.history[state.historyIdx] !== state.currentPath) {
       state.history = state.history.slice(0, state.historyIdx + 1);
       state.history.push(state.currentPath);
       state.historyIdx = state.history.length - 1;
     }
-    loadActiveView();
+    return loadActiveView();
   }
-
+  async function openDriveLocation(driveId,dir,file=""){
+    if(!state.drives.some(d=>d.id===driveId)){toast("目标网盘已移除，请重新挂载","error");return}
+    if(dir.startsWith("/.clouddeck-search")){toast("该 115 搜索结果没有真实目录路径，无法定位","error");return}
+    if(state.activeDriveId!==driveId){state.activeDriveId=driveId;state.history=["/"];state.historyIdx=0;}
+    renderSidebar(); if(state.viewMode==="poster") state.viewMode="grid";
+    await navigateTo(dir,file);
+  }
+  let fileRequestSeq=0,fileController,filePage=0;const filePageSize=120;
   async function loadFiles() {
+    const seq=++fileRequestSeq;fileController?.abort();fileController=new AbortController();filePage=0;
+    state.items=[];state.selected.clear();updateBatchBar();
+    const ws=document.getElementById("workspace");ws.innerHTML='<div class="dashboard-loading"><span class="spinner"></span> 正在加载文件夹…</div>';
     const q = new URLSearchParams({
       driveId: state.activeDriveId,
       path: state.currentPath,
@@ -377,10 +409,23 @@
     if (state.tagId) q.set("tagId", state.tagId);
     if (state.viewMode === "poster") q.set("media", "1");
     try {
-      const data = await api("/api/files?" + q.toString());
+      const data = await api("/api/files?" + q.toString(),{signal:fileController.signal});
+      if (seq!==fileRequestSeq || state.view !== "files" || q.get("driveId") !== state.activeDriveId || q.get("path") !== state.currentPath || (q.get("search") || "") !== state.search) return;
       state.items = data.items || [];
+      const pending=state.locatePending;if(pending?.file){const i=state.items.findIndex(x=>x.path===pending.file);if(i>=0)filePage=Math.floor(i/filePageSize);}
       renderFiles();
+      const focus=state.locatePending;
+      if(focus&&focus.driveId===state.activeDriveId&&focus.path===state.currentPath){
+        state.locatePending=null;
+        const row=[...ws.querySelectorAll("[data-path]")].find(x=>x.dataset.path===focus.file);
+        if(row){row.classList.add("located-file");row.scrollIntoView({block:"nearest"});setTimeout(()=>row.classList.remove("located-file"),2500);}
+        else toast("所在文件夹已打开，但记录中的文件可能已移动或删除","info");
+      }
     } catch (err) {
+      if(seq!==fileRequestSeq||state.view!=="files"||q.get("driveId")!==state.activeDriveId||q.get("path")!==state.currentPath)return;
+      state.locatePending=null;
+      ws.innerHTML='<div class="empty-state"><div class="ic">!</div><div class="title">无法打开文件夹</div><p></p><button id="file-retry" class="btn btn-primary">重试</button> <button id="file-home" class="btn btn-tonal">返回根目录</button></div>';
+      ws.querySelector("p").textContent=err.message;ws.querySelector("#file-retry").onclick=loadFiles;ws.querySelector("#file-home").onclick=()=>navigateTo("/");
       toast("加载文件失败: " + err.message, "error");
     }
   }
@@ -405,10 +450,11 @@
       return;
     }
 
-    if (state.viewMode === "poster" && window.__CD_V11 && window.__CD_V11.renderPosterWall) { window.__CD_V11.renderPosterWall(ws); return; }
+    const visible=state.items.slice(filePage*filePageSize,(filePage+1)*filePageSize);
+    if (state.viewMode === "poster" && window.__CD_V11 && window.__CD_V11.renderPosterWall) { window.__CD_V11.renderPosterWall(ws,visible); renderFilePager(ws);return; }
     if (state.viewMode === "grid") {
       ws.innerHTML = `<div class="file-grid">
-        ${state.items.map(it => {
+        ${visible.map(it => {
           const sel = state.selected.has(it.path) ? "selected" : "";
           const thumb = it.category === "image"
             ? `<img src="${thumbURL(state.activeDriveId, it.path)}" alt="${esc(it.name)}" loading="lazy" data-remove-on-error="1" />`
@@ -417,7 +463,7 @@
             <input type="checkbox" class="card-check" ${sel ? "checked" : ""} />
             <button class="card-star ${it.starred ? "starred" : ""}" title="星标">${it.starred ? "⭐" : "☆"}</button>
             <div class="card-thumb">${thumb}</div>
-            <div class="card-name" title="${esc(it.name)}">${esc(it.name)}</div>
+            ${it.isDir?`<button type="button" class="card-name file-open-name" title="${esc(it.name)}" aria-label="打开文件夹 ${esc(it.name)}">${esc(it.name)}</button>`:`<div class="card-name" title="${esc(it.name)}">${esc(it.name)}</div>`}
             <div class="card-meta">
               <span>${it.isDir ? "文件夹" : fmtBytes(it.size)}</span>
               <span>${fmtDate(it.modTime).slice(5, 16)}</span>
@@ -440,14 +486,14 @@
           </tr>
         </thead>
         <tbody>
-          ${state.items.map(it => {
+          ${visible.map(it => {
             const sel = state.selected.has(it.path) ? "selected" : "";
             return `<tr class="${sel}" data-path="${esc(it.path)}">
               <td><input type="checkbox" class="row-check" ${sel ? "checked" : ""} /></td>
               <td>
                 <div class="name-cell">
                   <span class="ic">${fileIcon(it)}</span>
-                  <span class="txt" title="${esc(it.name)}">${esc(it.name)}</span>
+                  ${it.isDir?`<button type="button" class="txt file-open-name" title="${esc(it.name)}" aria-label="打开文件夹 ${esc(it.name)}">${esc(it.name)}</button>`:`<span class="txt" title="${esc(it.name)}">${esc(it.name)}</span>`}
                 </div>
               </td>
               <td>${renderTagBadges(it.tags)}</td>
@@ -467,15 +513,14 @@
         chkAll.addEventListener("change", () => {
           if (chkAll.checked) state.items.forEach(x => state.selected.add(x.path));
           else state.selected.clear();
-          renderFiles();
-          updateBatchBar();
+          syncFileSelection();
         });
       }
     }
 
     ws.querySelectorAll("[data-path]").forEach(el => {
       const p = el.dataset.path;
-      const entry = state.items.find(x => x.path === p);
+      const entry = visible.find(x => x.path === p);
       if (!entry) return;
 
       const chk = el.querySelector(".card-check, .row-check");
@@ -483,8 +528,7 @@
         chk.addEventListener("click", e => {
           e.stopPropagation();
           if (chk.checked) state.selected.add(p); else state.selected.delete(p);
-          el.classList.toggle("selected", chk.checked);
-          updateBatchBar();
+          syncFileSelection();
         });
       }
       const starBtn = el.querySelector(".card-star, .row-star");
@@ -501,30 +545,46 @@
           openFileContextMenu(e.clientX, e.clientY, entry);
         });
       }
+      const openName=el.querySelector(".file-open-name");
+      if(openName)openName.onclick=e=>{e.stopPropagation();openEntry(entry);};
       el.addEventListener("click", e => {
+        if(e.target.closest("button,input"))return;
         if (e.ctrlKey || e.metaKey) {
           if (state.selected.has(p)) state.selected.delete(p); else state.selected.add(p);
-          renderFiles();
-          updateBatchBar();
+          syncFileSelection();
         } else {
           state.selected.clear();
           state.selected.add(p);
-          renderFiles();
-          updateBatchBar();
+          syncFileSelection();
         }
       });
-      el.addEventListener("dblclick", () => openEntry(entry));
+      el.addEventListener("dblclick", e => {if(!e.target.closest("button,input"))openEntry(entry);});
       el.addEventListener("contextmenu", e => {
         e.preventDefault();
         if (!state.selected.has(p)) {
           state.selected.clear();
           state.selected.add(p);
-          renderFiles();
-          updateBatchBar();
+          syncFileSelection();
         }
         openFileContextMenu(e.clientX, e.clientY, entry);
       });
     });
+    renderFilePager(ws);
+  }
+
+  function renderFilePager(ws){
+    const pages=Math.ceil(state.items.length/filePageSize);if(pages<=1)return;
+    ws.insertAdjacentHTML("beforeend",`<div class="file-pager"><span>${filePage*filePageSize+1}–${Math.min(state.items.length,(filePage+1)*filePageSize)} / ${state.items.length}</span><button class="btn btn-tonal" id="file-prev" ${filePage===0?"disabled":""}>上一页</button><button class="btn btn-tonal" id="file-next" ${filePage>=pages-1?"disabled":""}>下一页</button></div>`);
+    ws.querySelector("#file-prev").onclick=()=>{filePage--;renderFiles();ws.scrollTop=0;};
+    ws.querySelector("#file-next").onclick=()=>{filePage++;renderFiles();ws.scrollTop=0;};
+  }
+  function syncFileSelection(){
+    document.querySelectorAll("#workspace [data-path]").forEach(el=>{
+      const selected=state.selected.has(el.dataset.path);el.classList.toggle("selected",selected);
+      const chk=el.querySelector(".card-check, .row-check");if(chk)chk.checked=selected;
+    });
+    const all=document.getElementById("chk-all");if(all){all.checked=state.items.length>0&&state.selected.size===state.items.length;all.indeterminate=state.selected.size>0&&!all.checked;}
+    updateBatchBar();
   }
 
   function updateBatchBar() {
@@ -555,14 +615,18 @@
       { label: "🗑️ 移入回收站", danger: true, fn: () => deletePaths(paths, false) },
     ];
     if (window.__CD_V11 && window.__CD_V11.extendContextMenu) window.__CD_V11.extendContextMenu(items, entry, paths);
-    if (window.__CD_V18 && window.__CD_V18.extendContextMenu) window.__CD_V18.extendContextMenu(items, entry, paths);
     showContextMenu(x, y, items);
   }
 
-  function openEntry(entry) {
+  async function openEntry(entry) {
     if (entry.isDir) {
       navigateTo(entry.path);
       return;
+    }
+    const originalDrive=state.activeDriveId;
+    const preferred=entry.category==="image"?state.settings.imageViewer:entry.category==="video"?state.settings.videoPlayer:entry.category==="audio"?state.settings.audioPlayer:"internal";
+    if(preferred&&preferred!=="internal"){
+      try{await api("/api/player/open",{method:"POST",json:{driveId:state.activeDriveId,path:entry.path}});toast("已启动外部应用","success");return;}catch(err){if(state.activeDriveId!==originalDrive)return;toast(err.message+" · "+"改用内置预览","info");}
     }
     if (entry.category === "audio") {
       playAudio(entry);
@@ -623,7 +687,7 @@
         <div class="preview-toolbar">
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             ${extraControls}
-            <button class="btn btn-sm btn-tonal" id="pv-hash">🔐 计算 SHA-1 / SHA-256</button>
+            ${entry.category==="video"&&state.settings.ffmpegEnabled&&state.desktop?'<button class="btn btn-sm btn-tonal" id="pv-ffmpeg">FFmpeg 转码预览</button>':""}<button class="btn btn-sm btn-tonal" id="pv-hash">🔐 计算 SHA-1 / SHA-256</button>
           </div>
           <div style="display:flex;gap:6px;">
             <a class="btn btn-sm btn-tonal" href="${streamURL(state.activeDriveId, entry.path, true)}" download="${esc(entry.name)}" style="text-decoration:none;">⬇ 浏览器直下</a>
@@ -649,6 +713,7 @@
 
     const vid = document.getElementById("pv-video");
     if (vid) {
+      const transcode=document.getElementById("pv-ffmpeg");if(transcode)transcode.onclick=()=>{if(!confirm("开始转码预览？将占用部分 CPU，转码期间不能随机定位。"))return;vid.src="/api/media/transcode?"+new URLSearchParams({driveId:state.activeDriveId,path:entry.path,token:TOKEN});vid.load();vid.play().catch(()=>{});};
       document.getElementById("pv-speed").onchange = e => { vid.playbackRate = parseFloat(e.target.value); };
       document.getElementById("pv-pip").onclick = () => {
         if (document.pictureInPictureElement) document.exitPictureInPicture();
@@ -728,7 +793,9 @@
   async function loadPhotos() {
     const ws = document.getElementById("workspace");
     try {
-      const data = await api(`/api/photos?driveId=${encodeURIComponent(state.activeDriveId)}`);
+      const photoDrive=state.activeDriveId;
+      const data=await api(`/api/photos?driveId=${encodeURIComponent(photoDrive)}`);
+      if(state.view!=="photos"||state.activeDriveId!==photoDrive)return;
       state.photoGroups = data.groups || [];
       state.allPhotos = state.photoGroups.flatMap(g => g.items);
       if (!state.photoGroups.length) {
@@ -751,7 +818,7 @@
       ws.querySelectorAll(".photo-tile").forEach(tile => {
         tile.addEventListener("click", () => {
           const entry = state.allPhotos.find(x => x.path === tile.dataset.photoPath);
-          if (entry) openPreviewModal(entry, false);
+          if (entry) openEntry(entry);
         });
       });
     } catch (err) {
@@ -759,11 +826,19 @@
     }
   }
 
+  let transferFetchSeq=0, transferPollBusy=false, transferActionBusy=false, transferHoldUntil=0, transferRenderKey="";
+  async function fetchTransfers(){
+    const seq=++transferFetchSeq;
+    const data=await api("/api/transfers",{timeoutMs:10000});
+    if(seq!==transferFetchSeq)return false;
+    state.transfersActive=data.active||[];state.transfersHistory=data.history||[];return true;
+  }
   async function pollTransfers() {
+    clearTimeout(state.pollTimer);
+    if(transferPollBusy)return;
+    transferPollBusy=true;
     try {
-      const data = await api("/api/transfers");
-      state.transfersActive = data.active || [];
-      state.transfersHistory = data.history || [];
+      if(!await fetchTransfers())return;
       const running = state.transfersActive.filter(t => t.status === "running" || t.status === "queued" || t.status === "paused").length;
       const badge = document.getElementById("transfer-badge");
       if (running > 0) {
@@ -772,20 +847,26 @@
       } else {
         badge.classList.add("hidden");
       }
-      if (state.view === "transfers") renderTransfers();
-      else if (state.view === "dashboard") updateDashboardTransferStats();
-    } catch {}
-    clearTimeout(state.pollTimer);
-    state.pollTimer = setTimeout(pollTransfers, 1500);
+      if (state.view === "transfers") renderTransfers(false);
+      else if (state.view === "dashboard") { updateDashboardTransferStats(); window.__CD_V17?.refreshMonitor(); }
+    } catch {} finally {
+    transferPollBusy=false; clearTimeout(state.pollTimer);state.pollTimer=setTimeout(pollTransfers,document.hidden?15000:state.view==="transfers"||state.transfersActive.some(t=>["running","queued","paused"].includes(t.status))?1500:5000);
+    }
   }
 
+  let dashboardController;
   async function loadDashboard() {
     const ws = document.getElementById("workspace");
-    ws.innerHTML = `<div class="dashboard-loading"><span class="spinner"></span> 正在检查网盘连接与容量…</div>`;
+    dashboardController?.abort();const own=new AbortController();dashboardController=own;
+    if(!state.dashboard)state.dashboard={drives:state.drives.map(d=>({...d,status:"checking"})),summary:{driveCount:state.drives.length}};
+    renderDashboard();
     try {
-      state.dashboard = await api("/api/dashboard", { timeoutMs: 30000 });
+      const data=await api("/api/dashboard", { timeoutMs: 30000,signal:own.signal });
+      if (state.view !== "dashboard"||own.signal.aborted) return;state.dashboard=data;for(const d of data.drives||[])if(d.quota)state.quotas[d.id]=d.quota;renderQuota();
       renderDashboard();
+      window.__CD_V17?.refreshMonitor();
     } catch (err) {
+      if(own.signal.aborted||state.view!=="dashboard")return;
       ws.innerHTML = `<div class="empty-state"><div class="ic">⚠️</div><div class="title">仪表盘加载失败</div><div>${esc(err.message)}</div><button class="btn btn-primary" id="btn-dashboard-retry">重试</button></div>`;
       document.getElementById("btn-dashboard-retry")?.addEventListener("click", loadDashboard);
     }
@@ -798,8 +879,8 @@
       if (["queued", "running", "paused"].includes(task.status)) running++;
       if (["failed", "canceled"].includes(task.status)) failed++;
       if (task.status === "running") {
-        if (task.direction === "upload") uploadBps += Number(task.speedBps) || 0;
-        else downloadBps += Number(task.speedBps) || 0;
+        if (["upload","cross"].includes(task.direction)) uploadBps += Number(task.speedBps) || 0;
+        if (["download","cross"].includes(task.direction)) downloadBps += Number(task.speedBps) || 0;
       }
     }
     const put = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
@@ -820,10 +901,10 @@
     const quotaCards = drives.map(d => {
       const q = d.quota;
       const p = pct(q);
-      const statusLabel = d.status === "online" ? "连接正常" : "连接异常";
+      const statusLabel = d.status === "online" ? "连接正常" : d.status==="checking"?"检测中":"连接异常";
       const quotaText = p === null ? (d.type === "s3" ? "对象存储容量由服务商管理" : "服务未提供容量数据") : `${fmtBytes(q.used)} / ${fmtBytes(q.total)} · 剩余 ${fmtBytes(q.free)}`;
       return `<article class="dash-drive-card">
-        <div class="dash-drive-head"><span class="dash-drive-icon">${driveIcon(d.type)}</span><div class="dash-drive-name"><strong>${esc(d.name)}</strong><small>${esc(d.type.toUpperCase())}</small></div><span class="dash-health ${d.status === "online" ? "online" : "offline"}"><i></i>${statusLabel}</span></div>
+        <div class="dash-drive-head"><span class="dash-drive-icon">${driveIcon(d.type)}</span><div class="dash-drive-name"><strong>${esc(d.name)}</strong><small>${esc(d.type.toUpperCase())}</small></div><span class="dash-health ${d.status === "online" ? "online" : d.status==="checking"?"checking":"offline"}"><i></i>${statusLabel}</span></div>
         <div class="dash-quota-label"><span>存储空间</span><b>${p === null ? "—" : `${p.toFixed(1)}%`}</b></div>
         <div class="dash-quota-track"><span style="width:${p === null ? 0 : p}%"></span></div>
         <div class="dash-quota-detail">${esc(quotaText)}</div>
@@ -839,6 +920,13 @@
         <article class="dash-kpi"><span class="dash-kpi-icon violet">↑</span><div><strong id="dash-upload-speed">${fmtBytes(summary.uploadBps || 0)}<small>/s</small></strong><span>当前上传速度</span></div></article>
         <article class="dash-kpi"><span class="dash-kpi-icon cyan">↓</span><div><strong id="dash-download-speed">${fmtBytes(summary.downloadBps || 0)}<small>/s</small></strong><span>当前下载速度</span></div></article>
       </div>
+      <div class="dashboard-section-head"><div><h2>系统资源</h2><p>CPU、物理内存和非回环网卡实时采样，磁盘容量见下方本地网盘。</p></div></div>
+      <div id="system-monitor" class="dash-activity-grid" aria-live="polite">
+        <div class="dash-activity"><span>CPU 使用率</span><strong id="sys-cpu">—</strong><small id="sys-cores"></small></div>
+        <div class="dash-activity"><span>物理内存使用率</span><strong id="sys-memory">—</strong><small id="sys-memory-detail"></small></div>
+        <div class="dash-activity"><span>Go 运行时内存</span><strong id="sys-app-memory">—</strong></div>
+        <div class="dash-activity"><span>系统网络速率</span><strong id="sys-host-network">—</strong><small id="sys-host-network-detail"></small></div>
+      </div>
       <div class="dashboard-section-head"><div><h2>网盘连接</h2><p>连接检查采用并发请求；单个网盘异常不会影响其他结果。</p></div><span class="dash-checked">检查时间 ${esc(lastChecked)}</span></div>
       ${drives.length ? `<div class="dashboard-drive-grid">${quotaCards}</div>` : `<div class="empty-state"><div class="ic">☁️</div><div class="title">还没有添加网盘</div><div>先添加一个 115、WebDAV、S3 或本地存储。</div><button class="btn btn-primary" id="btn-dashboard-add">＋ 添加网盘</button></div>`}
       <div class="dashboard-section-head dash-activity-head"><div><h2>传输概况</h2><p>当前任务的汇总信息。</p></div><button class="btn btn-tonal btn-sm" id="btn-dashboard-transfers">打开传输中心 →</button></div>
@@ -847,22 +935,47 @@
     document.getElementById("btn-dashboard-refresh")?.addEventListener("click", loadDashboard);
     document.getElementById("btn-dashboard-add")?.addEventListener("click", () => openDriveModal(null));
     document.getElementById("btn-dashboard-transfers")?.addEventListener("click", () => { state.view = "transfers"; loadActiveView(); });
-    if (window.__CD_V18 && window.__CD_V18.enhanceDashboard) window.__CD_V18.enhanceDashboard(ws);
   }
 
   async function loadTransfers() {
-    const data = await api("/api/transfers");
-    state.transfersActive = data.active || [];
-    state.transfersHistory = data.history || [];
-    renderTransfers();
+    try{if(await fetchTransfers()&&state.view==="transfers")renderTransfers(true);}
+    catch(err){if(state.view==="transfers"){const ws=document.getElementById("workspace");if(!ws.querySelector(".transfer-hero"))ws.innerHTML='<div class="empty-state"><div class="title">传输记录加载失败</div><button class="btn btn-primary" id="transfer-retry-load">重试</button></div>';ws.querySelector("#transfer-retry-load")?.addEventListener("click",loadTransfers);toast(err.message,"error");}}
   }
-
-  function renderTransfers() {
+  function transferDisplayPath(t){
+    const driveName=id=>state.drives.find(d=>d.id===id)?.name||id||"未知网盘";
+    if(t.direction==="download")return driveName(t.driveId)+":"+t.remotePath+" → "+(t.localPath||"本地下载目录");
+    if(t.direction==="cross")return (t.moveSource?"跨盘移动":"跨盘复制")+" · "+driveName(t.driveId)+":"+t.remotePath+" → "+driveName(t.targetDriveId)+":"+t.targetPath;
+    return driveName(t.driveId)+":"+t.remotePath;
+  }
+  function showPathModal(loc){
+    openModal({title:"文件所在位置",body:'<div class="form-field"><label>完整目录路径</label><textarea id="transfer-copy-path" readonly rows="3"></textarea></div><p>'+esc(loc.directoryMissing?"原目录不存在；仍可复制历史路径。":loc.fileMissing?"文件可能已移动或删除。":loc.kind==="local"?"当前模式不能直接打开系统文件夹，请在本机文件管理器中打开此路径。":"复制此目录路径。")+'</p>',footer:'<button class="btn btn-tonal" data-close-modal="1">关闭</button><button class="btn btn-primary" id="transfer-copy-confirm">复制路径</button>'});
+    const el=document.getElementById("transfer-copy-path");el.value=loc.displayPath;document.getElementById("transfer-copy-confirm").onclick=async()=>{try{await navigator.clipboard.writeText(el.value);toast("路径已复制","success")}catch{el.select();if(document.execCommand("copy"))toast("路径已复制","success");else toast("已选中路径，请手动复制","info");}};
+  }
+  async function openTransferLocation(id,copy=false){
+    if(transferActionBusy)return;
+    transferActionBusy=true;
+    try{
+      const loc=await api("/api/transfers/"+encodeURIComponent(id)+"/location",{method:"POST"});
+      if(state.view!=="transfers")return;
+      if(copy){try{await navigator.clipboard.writeText(loc.displayPath);toast("路径已复制","success")}catch{showPathModal(loc)};return;}
+      if(loc.kind==="drive"){await openDriveLocation(loc.driveId,loc.directory,loc.filePath===loc.directory?"":loc.filePath);return;}
+      if(loc.canReveal){try{await api("/api/transfers/"+encodeURIComponent(id)+"/reveal",{method:"POST"});if(loc.fileMissing)toast("已打开所在目录，但文件可能已移动或删除","info");else toast("已打开所在文件夹","success");}catch(e){toast(e.message,"error");showPathModal(loc)}}
+      else showPathModal(loc);
+    }catch(err){toast(err.message,"error")}
+    finally{transferActionBusy=false}
+  }
+  function renderTransfers(force=false) {
+    if(state.view!=="transfers")return;
     const ws = document.getElementById("workspace");
     const list = state.transferTab === "active" ? state.transfersActive : state.transfersHistory;
     const active = state.transfersActive.filter(t => ["queued", "running", "paused"].includes(t.status));
     const failed = state.transfersActive.filter(t => t.status === "failed" || t.status === "canceled");
     const completed = state.transfersHistory.length;
+    const key=JSON.stringify([state.transferTab,list,active.length,failed.length,completed,state.settings.maxConcurrent,state.settings.speedLimitKBps]);
+    if(!force&&ws.querySelector(".transfer-hero")&&(key===transferRenderKey||transferActionBusy||Date.now()<transferHoldUntil))return;
+    transferRenderKey=key;
+    const focused=document.activeElement,focusAction=focused?.dataset.tact,focusID=focused?.dataset.tid;
+    const scroll=ws.scrollTop;
     const statusLabels = { queued: "排队中", running: "传输中", paused: "已暂停", completed: "已完成", failed: "失败", canceled: "已取消" };
     const statusIcons = { queued: "◷", running: "⇅", paused: "Ⅱ", completed: "✓", failed: "!", canceled: "×" };
     ws.innerHTML = `
@@ -870,7 +983,7 @@
         <div class="panel-header">
           <div>
             <div class="panel-title">传输中心</div>
-            <div class="panel-sub">统一管理上传、下载、任务状态与失败恢复</div>
+            <div class="panel-sub">统一管理上传、下载、跨盘传输与失败恢复</div>
           </div>
           <div class="transfer-hero-meta">
             <span class="transfer-meta-chip">并发 ${Number(state.settings.maxConcurrent) || 1}</span>
@@ -891,39 +1004,51 @@
         ${state.transferTab === "history" ? '<button class="btn btn-tonal btn-sm" id="btn-clear-hist">清空记录</button>' : '<span class="transfer-toolbar-note">任务状态每 1.5 秒自动更新</span>'}
       </div>
       <div class="transfer-list card">
-        ${list.length === 0 ? `<div class="empty-state"><div class="ic">⇅</div><div class="title">${state.transferTab === "active" ? "暂无传输任务" : "暂无完成记录"}</div><div>上传或下载文件后，任务会显示在这里</div></div>` : list.map(t => {
+        ${list.length === 0 ? `<div class="empty-state"><div class="ic">⇅</div><div class="title">${state.transferTab === "active" ? "暂无传输任务" : "暂无完成记录"}</div><div>上传、下载或跨盘传输后，任务会显示在这里</div></div>` : list.map(t => {
           const pct = t.totalBytes > 0 ? Math.min(100, Math.round((t.doneBytes / t.totalBytes) * 100)) : (t.status === "completed" ? 100 : 0);
-          const statusText = statusLabels[t.status] || t.status;
+          const statusText = t.phase === "verifying" && t.status === "running" ? "完整性校验中" : statusLabels[t.status] || t.status;
           const speedTxt = t.status === "running" && t.speedBps > 0 ? `${fmtBytes(t.speedBps)}/s · 剩余约 ${Math.max(1, t.etaSeconds)} 秒` : statusText;
           const isActive = ["running", "paused", "queued"].includes(t.status);
+          const directionLabel = t.direction === "cross" ? (t.moveSource ? "跨盘移动" : "跨盘复制") : t.direction === "upload" ? "上传" : "下载";
+          const driveName = id => state.drives.find(d => d.id === id)?.name || id;
           return `<article class="transfer-row ${t.status === "failed" ? "is-failed" : ""}">
-            <div class="transfer-direction ${t.direction === "upload" ? "is-upload" : "is-download"}" aria-label="${t.direction === "upload" ? "上传" : "下载"}">${t.direction === "upload" ? "↑" : "↓"}</div>
+            <div class="transfer-direction ${t.direction === "upload" ? "is-upload" : "is-download"}" aria-label="${directionLabel}">${t.direction === "cross" ? "⇄" : t.direction === "upload" ? "↑" : "↓"}</div>
             <div class="transfer-main">
               <div class="transfer-file-line"><strong title="${esc(t.fileName)}">${esc(t.fileName)}</strong><span class="transfer-status status-${esc(t.status)}"><i>${statusIcons[t.status] || "·"}</i>${esc(statusText)}</span></div>
-              <div class="transfer-path" title="${esc(t.remotePath)}">${esc(t.remotePath)}</div>
+              <div class="transfer-path" title="${esc(transferDisplayPath(t))}">${t.status==="completed"?`<button type="button" class="transfer-path-button" data-tloc="${esc(t.id)}">${esc(transferDisplayPath(t))}</button>`:esc(transferDisplayPath(t))}</div>
               <div class="transfer-progress-line"><div class="progress-track" role="progressbar" aria-label="${esc(t.fileName)} 传输进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-bar" style="width:${pct}%"></div></div><span>${pct}%</span></div>
               <div class="transfer-detail">${fmtBytes(t.doneBytes)} / ${fmtBytes(t.totalBytes)}${t.status === "running" && t.speedBps > 0 ? ` · ${fmtBytes(t.speedBps)}/s` : ""}</div>
-              ${t.error ? `<div class="transfer-error">${esc(t.error)}</div>` : ""}
+              ${t.error ? `<div class="transfer-error">${esc(window.CLOUDDECK_SYSTEM_MESSAGE(t.error))}</div>` : ""}
             </div>
-            <div class="transfer-side"><span class="transfer-side-state">${esc(speedTxt)}</span><div class="transfer-actions">
-              ${t.status === "running" ? `<button class="btn btn-sm btn-tonal" data-tact="pause" data-tid="${esc(t.id)}">暂停</button>` : ""}
+            <div class="transfer-side"><span class="transfer-side-state">${esc(t.status==="completed"?fmtDate(t.completedAt):speedTxt)}</span><div class="transfer-actions">
+              ${t.status==="completed"?`<button class="btn btn-sm btn-primary" data-tloc="${esc(t.id)}">打开所在文件夹</button><button class="btn btn-sm btn-tonal" data-tcopy="${esc(t.id)}">复制路径</button>`:""}
+              ${t.status === "running" && t.phase !== "verifying" ? `<button class="btn btn-sm btn-tonal" data-tact="pause" data-tid="${esc(t.id)}">暂停</button>` : ""}
               ${t.status === "paused" ? `<button class="btn btn-sm btn-primary" data-tact="resume" data-tid="${esc(t.id)}">继续</button>` : ""}
               ${t.status === "failed" || t.status === "canceled" ? `<button class="btn btn-sm btn-tonal" data-tact="retry" data-tid="${esc(t.id)}">重新尝试</button>` : ""}
+              ${["failed","canceled"].includes(t.status) ? `<button class="btn btn-sm btn-tonal" data-tact="forget" data-tid="${esc(t.id)}">移除</button>` : ""}
               ${isActive ? `<button class="btn btn-sm btn-danger" data-tact="cancel" data-tid="${esc(t.id)}">取消</button>` : ""}
             </div></div>
           </article>`;
         }).join("")}
       </div>
-      <div class="transfer-footnote">下载文件将先写入临时文件，传输成功后再提交到目标位置，避免未完成文件被误认为完整文件。</div>
+      <div class="transfer-footnote">下载失败后可从已保存的断点重试，重启应用也可恢复；续传完成后验证完整文件。跨盘任务拒绝同名目标，移动验证成功后尝试源文件回收。</div>
     `;
-    ws.querySelectorAll("[data-ttab]").forEach(b => b.onclick = () => { state.transferTab = b.dataset.ttab; renderTransfers(); });
+    ws.querySelectorAll("[data-ttab]").forEach(b => b.onclick = () => { state.transferTab = b.dataset.ttab; renderTransfers(true); });
+    ws.querySelectorAll("[data-tloc]").forEach(b=>b.onclick=()=>openTransferLocation(b.dataset.tloc));
+    ws.querySelectorAll("[data-tcopy]").forEach(b=>b.onclick=()=>openTransferLocation(b.dataset.tcopy,true));
+    ws.onpointerdown=()=>{if(state.view==="transfers")transferHoldUntil=Date.now()+1800;};
     ws.querySelectorAll("[data-tact]").forEach(b => b.onclick = async () => {
+      if(transferActionBusy)return;
+      if (b.dataset.tact === "forget" && !confirm("移除此异常任务和其托管暂存文件？已传输的目标文件不会被删除。")) return;
+      transferActionBusy=true;
       b.disabled = true;
       try { await api(`/api/transfers/${encodeURIComponent(b.dataset.tid)}/${b.dataset.tact}`, { method: "POST" }); await loadTransfers(); }
-      catch (err) { toast("操作失败：" + err.message, "error"); b.disabled = false; }
+      catch (err) { toast("操作失败：" + err.message, "error"); b.disabled = false; } finally{transferActionBusy=false;}
     });
     const clr = document.getElementById("btn-clear-hist");
-    if (clr) clr.onclick = async () => { await api("/api/transfers/history", { method: "DELETE" }); loadTransfers(); };
+    if (clr) clr.onclick = async () => {if(!confirm("清空完成记录？已传输的文件不会被删除。"))return;try{await api("/api/transfers/history",{method:"DELETE"});await loadTransfers();}catch(e){toast(e.message,"error")}};
+    if(!force)ws.scrollTop=scroll;
+    if(focusID&&focusAction){[...ws.querySelectorAll("[data-tact]")].find(b=>b.dataset.tid===focusID&&b.dataset.tact===focusAction)?.focus({preventScroll:true})}
   }
 
   async function loadSync() {
@@ -1180,6 +1305,7 @@
     `;
     const emp = document.getElementById("btn-empty-trash");
     if (emp) emp.onclick = async () => {
+      if(!confirm("彻底清空回收站？此操作无法撤销。"))return;
       await api("/api/trash/empty", { method: "POST", json: { driveId: state.activeDriveId } });
       toast("已清空回收站", "success");
       loadTrash();
@@ -1190,22 +1316,37 @@
       loadTrash();
     });
     ws.querySelectorAll("[data-tr-del]").forEach(b => b.onclick = async () => {
+      if(!confirm("彻底删除此文件？此操作无法撤销。"))return;
       await api("/api/trash/delete", { method: "POST", json: { driveId: state.activeDriveId, trashId: b.dataset.trDel } });
       loadTrash();
     });
   }
 
+  function playerOptions(current,names){
+    const labels={internal:"内置播放器",vlc:"VLC",mpv:"MPV",potplayer:"PotPlayer",qview:"qView",custom:"自定义程序"};
+    return names.map(n=>`<option value="${n}" ${(current||"internal")===n?"selected":""}>${labels[n]}</option>`).join("");
+  }
+  let updateTimer,updateBusy=false;
+  function scheduleUpdateCheck(){clearTimeout(updateTimer);if(state.settings.autoUpdate)updateTimer=setTimeout(async()=>{await checkUpdate(false);if(state.settings.autoUpdate)updateTimer=setTimeout(scheduleUpdateCheck,6*60*60*1000);},20000);}
+  async function checkUpdate(manual){
+    if(updateBusy)return;updateBusy=true;
+    const out=document.getElementById("st-update-result"),btn=document.getElementById("st-check-update"),link=document.getElementById("st-update-download");
+    if(out)out.textContent="正在检测更新…";if(btn)btn.disabled=true;if(link)link.classList.add("hidden");
+    try{const d=await api("/api/update/check",{timeoutMs:15000});const msg=d.available?"发现新版本 "+d.latest:"当前已是最新版本 "+d.current;if(out)out.textContent=msg;if(d.available){if(link){link.href=d.url;link.classList.remove("hidden");}toast(msg,"info");}}
+    catch(e){if(out)out.textContent="更新检测失败: "+e.message;else if(manual)toast(e.message,"error");}
+    finally{updateBusy=false;if(btn)btn.disabled=false;}
+  }
   function renderSettings(ws) {
     const s = state.settings;
     ws.innerHTML = `
       <div class="panel-header">
         <div>
           <div class="panel-title">系统设置</div>
-          <div class="panel-sub">CloudDeck 云匣 v${esc(state.version)} · 纯正开源协议，安全零侵入</div>
+          <div class="panel-sub">CloudDeck v${esc(state.version)}</div>
         </div>
       </div>
       <div class="card">
-        <div class="card-title">外观与传输偏好</div>
+        <div class="card-title">常用设置</div>
         <div class="form-grid">
           <div class="form-field">
             <label>界面主题</label>
@@ -1244,22 +1385,44 @@
             </label>
           </div>
         </div>
-        <div style="margin-top:16px;text-align:right;">
-          <button class="btn btn-primary" id="st-save">保存设置</button>
-        </div>
       </div>
-
-      <div class="card">
-        <div class="card-title">☁️ 115 官方开放平台接入指南 (open.115.com)</div>
+      <details class="card settings-section" id="st-playback"><summary>播放与图片查看</summary>
+        <p class="global-muted">保存一次，双击文件即可按偏好打开。未安装外部应用时会返回内置预览。</p>
+        <div class="form-grid">
+          <label class="form-field">视频播放器<select id="st-video">${playerOptions(s.videoPlayer,["internal","vlc","mpv","potplayer","custom"])}</select></label>
+          <label class="form-field">视频播放器路径（可选）<input id="st-video-path" value="${esc(s.videoExecutable||"")}" placeholder="C:/Program Files/VideoLAN/VLC/vlc.exe"></label>
+          <label class="form-field">音乐播放器<select id="st-audio">${playerOptions(s.audioPlayer,["internal","vlc","mpv","custom"])}</select></label>
+          <label class="form-field">音乐播放器路径（可选）<input id="st-audio-path" value="${esc(s.audioExecutable||"")}"></label>
+          <label class="form-field">图片查看器<select id="st-image">${playerOptions(s.imageViewer,["internal","qview","custom"])}</select></label>
+          <label class="form-field">图片查看器路径（可选）<input id="st-image-path" value="${esc(s.imageExecutable||"")}"></label>
+          <label class="form-field full"><span><input id="st-ffmpeg" type="checkbox" ${s.ffmpegEnabled?"checked":""}> 启用 FFmpeg 转码预览</span><input id="st-ffmpeg-path" placeholder="FFmpeg executable (PATH)" value="${esc(s.ffmpegPath||"")}"></label>
+        </div>
+        <div class="cd-actions"><button id="st-media-test" class="btn btn-tonal">检测本地组件</button><a href="https://www.videolan.org/vlc/" target="_blank" rel="noopener noreferrer">VLC</a><a href="https://interversehq.com/qview/download/" target="_blank" rel="noopener noreferrer">qView</a><a href="https://ffmpeg.org/download.html" target="_blank" rel="noopener noreferrer">FFmpeg</a></div><p id="st-media-status" class="global-muted"></p>
+      </details>
+      <details class="card settings-section" id="st-advanced"><summary>高级设置</summary><label class="form-field"><span><input id="st-autoindex" type="checkbox" ${s.autoIndex?"checked":""}> 自动刷新已建立的搜索索引</span></label><p class="global-muted">本地网盘约半分钟，云端约五分钟轮询，实际取决于扫描耗时。默认关闭。</p></details>
+      <details class="card settings-section" id="st-updates"><summary>更新与关于</summary>
+        <div class="form-grid">
+          <label class="form-field">更新来源<select id="st-update-source"><option value="github" ${s.updateSource!=="mirror"?"selected":""}>GitHub</option><option value="mirror" ${s.updateSource==="mirror"?"selected":""}>国内镜像（自定义）</option></select></label>
+          <label class="form-field">镜像 API 地址<input id="st-update-mirror" value="${esc(s.updateMirror||"")}" placeholder="https://…/releases/latest"></label>
+          <label class="form-field full"><span><input id="st-autoupdate" type="checkbox" ${s.autoUpdate?"checked":""}> 启动后自动检测更新</span></label>
+        </div>
+        <div class="cd-actions"><button class="btn btn-primary" id="st-check-update">保存并检测更新</button><a id="st-release-link" href="https://github.com/lwolf4713/CloudDeck/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a></div>
+        <p id="st-update-result" role="status" class="global-muted"></p><a id="st-update-download" class="hidden" target="_blank" rel="noopener noreferrer">打开新版发布页</a>
+        <div class="about-section"><h3>CloudDeck v${esc(state.version)}</h3><p>开源个人云存储管理工具</p><dl><dt>开发者邮箱</dt><dd><a href="mailto:WOLFF@muse.ai">WOLFF@muse.ai</a></dd><dt>问题反馈</dt><dd><a href="https://github.com/lwolf4713/CloudDeck/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a></dd><dt>开源协议</dt><dd>MIT License</dd></dl></div>
+      </details>
+      <div class="settings-save"><button class="btn btn-primary" id="st-save">保存设置</button></div>
+      <details class="card settings-section">
+        <summary>115 官方开放平台接入指南</summary>
         <p style="font-size:13px;color:var(--text-2);line-height:1.7;">
           CloudDeck 严格遵循 <strong>115 官方开放平台 (open.115.com)</strong> 正规 OAuth2 PKCE 授权规范，绝不抓取私有 Cookie 或绕过官方限制：<br/>
           1. 前往 <code>https://open.115.com</code> 注册开发者账号并创建应用，获取您的 <strong>AppID</strong>。<br/>
           2. 点击左侧「我的网盘 ＋」→ 选择 <strong>115 官方开放 API</strong>，输入 AppID 后可一键发起官方 PKCE 设备扫码授权，或直接填入已获授权的 Access Token / Refresh Token。<br/>
           3. 如果您已使用 <strong>OpenList / Alist / 群晖 / 绿联 NAS</strong>，也可直接通过 <strong>WebDAV</strong> 协议零门槛挂载。
+          4. 开放平台服务正在调整，直连上传仍需官方权限与真实接口验证。
         </p>
-      </div>
+      </details>
     `;
-    document.getElementById("st-save").onclick = async () => {
+    const save=async () => {
       try {
         const next = await api("/api/settings", {
           method: "POST",
@@ -1271,14 +1434,33 @@
             speedLimitKBps: parseInt(document.getElementById("st-speed").value || "0", 10),
             autoLockMinutes: parseInt(document.getElementById("st-lock").value || "15", 10),
             autostart: document.getElementById("st-auto").checked,
+            autoIndex:document.getElementById("st-autoindex").checked,
+            videoPlayer:document.getElementById("st-video").value,videoExecutable:document.getElementById("st-video-path").value.trim(),
+            audioPlayer:document.getElementById("st-audio").value,audioExecutable:document.getElementById("st-audio-path").value.trim(),
+            imageViewer:document.getElementById("st-image").value,imageExecutable:document.getElementById("st-image-path").value.trim(),
+            ffmpegEnabled:document.getElementById("st-ffmpeg").checked,ffmpegPath:document.getElementById("st-ffmpeg-path").value.trim(),
+            updateSource:document.getElementById("st-update-source").value,updateMirror:document.getElementById("st-update-mirror").value.trim(),autoUpdate:document.getElementById("st-autoupdate").checked,
           },
         });
+        const languageChanged=state.settings.language!==next.language;
         state.settings = next;
+        if(languageChanged){location.reload();return false;}
         applyTheme(next.theme);
         applyI18n();
-        toast("系统设置已保存", "success");
-      } catch (err) { toast(err.message, "error"); }
+        toast("系统设置已保存", "success");scheduleUpdateCheck();return true;
+      } catch (err) { toast(err.message, "error");return false; }
     };
+    const syncPreferenceFields=()=>{
+      for(const [select,field] of [["st-video","st-video-path"],["st-audio","st-audio-path"],["st-image","st-image-path"]])document.getElementById(field).closest("label").classList.toggle("hidden",document.getElementById(select).value==="internal");
+      document.getElementById("st-update-mirror").closest("label").classList.toggle("hidden",document.getElementById("st-update-source").value!=="mirror");
+      document.getElementById("st-ffmpeg-path").classList.toggle("hidden",!document.getElementById("st-ffmpeg").checked);
+    };
+    for(const id of ["st-video","st-audio","st-image","st-update-source","st-ffmpeg"])document.getElementById(id).onchange=syncPreferenceFields;
+    syncPreferenceFields();
+    document.getElementById("st-save").onclick=save;
+    document.getElementById("st-check-update").onclick=async()=>{if(await save())checkUpdate(true);};
+    document.getElementById("st-media-test").onclick=async()=>{if(!await save())return;const out=document.getElementById("st-media-status");try{const x=await api("/api/media/status");out.textContent=["vlc","qview","mpv","potplayer","ffmpeg"].map(k=>k+": "+(x[k].available?"已安装":"未检测到")).join(" · ");}catch(e){out.textContent=e.message;}};
+
   }
 
   function openDriveModal(existing = null) {
@@ -1478,23 +1660,48 @@
     };
   }
 
-  function openMoveCopyModal(paths, mode) {
+  function openMoveCopyModal(paths, mode, sourceDriveId = state.activeDriveId) {
+    const source = state.drives.find(d => d.id === sourceDriveId);
+    if (!source) return toast("源网盘不存在", "error");
+    const destinations = state.drives.filter(d => d.id === sourceDriveId || d.type !== "open115");
     openModal({
-      title: mode === "move" ? `移动 ${paths.length} 项到...` : `复制 ${paths.length} 项到...`,
-      body: `<div class="form-field"><label>目标云端目录路径</label><input id="mc-target" value="${esc(state.currentPath)}" placeholder="/Documents" /></div>`,
-      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="mc-ok">确认</button>`,
+      title: (mode === "move" ? "移动 " : "复制 ") + paths.length + " 项",
+      body: `<div class="form-field"><label>源网盘</label><div>${esc(source.name)}</div></div>
+        <div class="form-field"><label for="mc-drive">目标网盘</label><select id="mc-drive">${destinations.map(d => `<option value="${esc(d.id)}" ${d.id === sourceDriveId ? "selected" : ""}>${esc(d.name)} · ${esc(d.type)}</option>`).join("")}</select></div>
+        <div class="form-field"><label for="mc-target">目标目录（已存在）</label><input id="mc-target" value="${esc(sourceDriveId === state.activeDriveId ? state.currentPath : "/")}" placeholder="/Documents" /></div>
+        <div id="mc-notice" class="cross-notice"></div>
+        <label id="mc-confirm-label" class="cross-confirm hidden"><input id="mc-confirm" type="checkbox"> 我确认目标文件完整性验证通过后，将源文件移入回收站。</label>`,
+      footer: '<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="mc-ok">确认</button>',
     });
-    document.getElementById("mc-ok").onclick = async () => {
+    const drive = document.getElementById("mc-drive");
+    const target = document.getElementById("mc-target");
+    const notice = document.getElementById("mc-notice");
+    const confirmBox = document.getElementById("mc-confirm");
+    const ok = document.getElementById("mc-ok");
+    const refresh = () => {
+      const cross = drive.value !== sourceDriveId;
+      const unsafeMove = cross && mode === "move" && source.type !== "local";
+      document.getElementById("mc-confirm-label").classList.toggle("hidden", !(cross && mode === "move" && !unsafeMove));
+      notice.textContent = unsafeMove ? "跨盘移动目前仅支持本地源网盘；其他网盘请使用复制。" : cross ? "跨盘任务进入传输中心。支持文件和文件夹，拒绝同名覆盖；115 直连不能作为目标。S3 单文件暂限 5 GiB。" : "同一网盘内使用原有复制或移动操作。";
+      ok.disabled = unsafeMove || (cross && mode === "move" && !confirmBox.checked);
+    };
+    drive.onchange = () => { target.value = "/"; confirmBox.checked = false; refresh(); };
+    confirmBox.onchange = refresh;
+    refresh();
+    ok.onclick = async () => {
+      const cross = drive.value !== sourceDriveId;
+      ok.disabled = true;
       try {
-        await api(mode === "move" ? "/api/files/move" : "/api/files/copy", {
-          method: "POST",
-          json: { driveId: state.activeDriveId, paths, targetDir: document.getElementById("mc-target").value.trim() || "/" },
-        });
-        closeModal();
-        state.selected.clear();
-        toast(mode === "move" ? "移动完成" : "复制完成", "success");
-        loadFiles();
-      } catch (err) { toast(err.message, "error"); }
+        const json = { driveId: sourceDriveId, paths, targetDir: target.value.trim() || "/" };
+        if (cross) {
+          await api("/api/transfers/cross", {method:"POST",json:{...json,targetDriveId:drive.value,move:mode==="move",confirmMove:confirmBox.checked}});
+          closeModal(); state.selected.clear(); state.view="transfers"; state.transferTab="active";
+          toast("跨盘任务已加入队列","success"); await loadActiveView();
+        } else {
+          await api(mode === "move" ? "/api/files/move" : "/api/files/copy", {method:"POST",json});
+          closeModal(); state.selected.clear(); toast(mode === "move" ? "移动完成" : "复制完成", "success"); await loadActiveView();
+        }
+      } catch(err) { toast(err.message,"error"); refresh(); }
     };
   }
 
@@ -1564,6 +1771,8 @@
   }
 
   async function deletePaths(paths, permanent) {
+    if(!paths.length)return;
+    if(!confirm(permanent?"彻底删除所选文件？此操作无法撤销。":"确认删除所选文件？支持回收站的网盘可还原，其他网盘可能永久删除。"))return;
     try {
       await api("/api/files/delete", { method: "POST", json: { driveId: state.activeDriveId, paths, permanent } });
       state.selected.clear();
@@ -1572,30 +1781,33 @@
     } catch (err) { toast(err.message, "error"); }
   }
 
-  async function enqueueDownloads(paths) {
-    const filePaths = paths.filter(p => {
-      const it = state.items.find(x => x.path === p);
-      return !it || !it.isDir;
-    });
-    if (!filePaths.length) { toast("请选择至少一个文件", "error"); return; }
-    try {
-      await api("/api/transfers/download", { method: "POST", json: { driveId: state.activeDriveId, paths: filePaths } });
-      toast(`已加入下载队列 (${filePaths.length} 个文件)`, "success");
-      pollTransfers();
-    } catch (err) { toast(err.message, "error"); }
+  function batchFeedback(result,requested,label){
+    const count=result.transfers?.length||0, failures=result.failures||[];
+    toast(label+"："+count+" 个任务已加入队列"+(failures.length?"，"+failures.length+" 个未加入":""),failures.length?"error":"success");
+    if(failures.length)openModal({title:"批量传输结果",body:`<div class="cross-notice">${count} / ${requested} 个任务已加入队列。</div><div class="cd-table-scroll"><table class="file-table"><thead><tr><th>文件</th><th>失败原因</th></tr></thead><tbody>${failures.map(f=>`<tr><td>${esc(f.file)}</td><td>${esc(window.CLOUDDECK_SYSTEM_MESSAGE(f.error))}</td></tr>`).join("")}</tbody></table></div>`,footer:'<button class="btn btn-primary" data-close-modal="1">关闭</button>'});
+    pollTransfers();
   }
-
+  async function enqueueDownloads(paths) {
+    if(!paths.length)return;
+    if(paths.length>100){toast("每批最多 100 个文件","error");return;}
+    const filePaths=paths;
+    try {
+      const result=await api("/api/transfers/download", { method:"POST",json:{driveId:state.activeDriveId,paths:filePaths} });
+      batchFeedback(result,filePaths.length,"下载");
+    }catch(err){if(err.data?.failures)batchFeedback(err.data,filePaths.length,"下载");else toast(err.message,"error");}
+  }
   async function uploadFileList(fileList) {
     if (!fileList || !fileList.length) return;
-    const fd = new FormData();
-    fd.append("driveId", state.activeDriveId);
-    fd.append("path", state.currentPath);
-    Array.from(fileList).forEach(f => fd.append("files", f));
-    try {
-      await api("/api/files/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 });
-      toast(`已加入上传队列 (${fileList.length} 个文件)`, "success");
-      setTimeout(() => { pollTransfers(); if (state.view === "files") loadFiles(); }, 600);
-    } catch (err) { toast("上传失败: " + err.message, "error"); }
+    if(state.view!=="files"||state.category!=="all"||state.starredOnly||state.tagId||state.search){toast("请先打开实际目标文件夹","error");return;}
+    if(fileList.length>100){toast("每批最多 100 个文件","error");return;}
+    const targetDrive=state.activeDriveId,targetPath=state.currentPath;
+    const fd=new FormData();fd.append("driveId",targetDrive);fd.append("path",targetPath);
+    Array.from(fileList).forEach(f=>fd.append("files",f));
+    try{
+      const result=await api("/api/files/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 });
+      batchFeedback(result,fileList.length,"上传");
+      if(state.view==="files"&&state.activeDriveId===targetDrive&&state.currentPath===targetPath)setTimeout(()=>{if(state.view==="files"&&state.activeDriveId===targetDrive&&state.currentPath===targetPath)loadFiles()},600);
+    }catch(err){if(err.data?.failures)batchFeedback(err.data,fileList.length,"上传");else toast("上传失败: "+err.message,"error")}
   }
 
   function openModal({ title, body, footer, wide = false }) {
@@ -1638,8 +1850,8 @@ document.addEventListener("error", (e) => {
     menu.classList.remove("hidden");
     const mw = menu.offsetWidth || 190;
     const mh = menu.offsetHeight || 260;
-    menu.style.left = Math.min(x, window.innerWidth - mw - 10) + "px";
-    menu.style.top = Math.min(y, window.innerHeight - mh - 10) + "px";
+    menu.style.left = Math.max(4, Math.min(x, window.innerWidth - mw - 10)) + "px";
+    menu.style.top = Math.max(4, Math.min(y, window.innerHeight - mh - 10)) + "px";
     menu.querySelectorAll(".ctx-item").forEach(btn => {
       btn.onclick = () => {
         hideContextMenu();
@@ -1660,6 +1872,7 @@ document.addEventListener("error", (e) => {
   document.querySelectorAll(".nav-item").forEach(btn => {
     btn.addEventListener("click", () => {
       state.view = btn.dataset.view;
+      clearTimeout(searchDebounce);state.search="";document.getElementById("search-input").value="";state.locatePending=null;
       state.tagId = "";
       state.starredOnly = btn.dataset.starred === "1";
       state.category = btn.dataset.cat || "all";
@@ -1716,6 +1929,8 @@ document.addEventListener("error", (e) => {
     state.search = e.target.value.trim();
     clearTimeout(searchDebounce);
     searchDebounce = setTimeout(() => {
+      if (["global","media"].includes(state.view)) { window.__CD_V17?.searchFromTop(state.search); return; }
+      if (["automation","data","platform"].includes(state.view)) return;
       if (state.view !== "files") state.view = "files";
       loadActiveView();
     }, 220);
@@ -1769,6 +1984,7 @@ document.addEventListener("error", (e) => {
 
   let dragCounter = 0;
   window.addEventListener("dragenter", e => {
+    if (state.view!=="files"||state.category!=="all"||state.starredOnly||state.tagId||state.search) return;
     e.preventDefault();
     dragCounter++;
     document.getElementById("drop-overlay").classList.remove("hidden");
@@ -1782,7 +1998,7 @@ document.addEventListener("error", (e) => {
     e.preventDefault();
     dragCounter = 0;
     document.getElementById("drop-overlay").classList.add("hidden");
-    if (e.dataTransfer?.files?.length) uploadFileList(e.dataTransfer.files);
+    if (e.dataTransfer?.files?.length && state.view==="files") uploadFileList(e.dataTransfer.files);
   });
 
   document.addEventListener("keydown", e => {
@@ -1812,7 +2028,8 @@ document.addEventListener("error", (e) => {
   window.__CD = {
     TOKEN, state, esc, fmtBytes, fmtDate, fileIcon, streamURL, thumbURL, api, toast,
     openModal, closeModal, navigateTo, loadActiveView, loadFiles, renderFiles,
-    openEntry, openPreviewModal, deletePaths, enqueueDownloads, pollTransfers
+    openEntry, openPreviewModal, deletePaths, enqueueDownloads, pollTransfers, openMoveCopyModal, renderSidebar, openDriveLocation
   };
+  document.getElementById("brand-version").onclick=()=>{state.view="settings";loadActiveView();const el=document.getElementById("st-updates");if(el){el.open=true;el.scrollIntoView({block:"nearest"});}};
   bootstrap();
 })();

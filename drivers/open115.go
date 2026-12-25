@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,9 +283,15 @@ func (d *Open115Driver) Quota(ctx context.Context) (QuotaInfo, error) {
 		Message string `json:"message"`
 		Data    struct {
 			RtSpaceInfo struct {
-				AllTotal  struct{ Size int64 `json:"size"` } `json:"all_total"`
-				AllUsed   struct{ Size int64 `json:"size"` } `json:"all_use"`
-				AllRemain struct{ Size int64 `json:"size"` } `json:"all_remain"`
+				AllTotal struct {
+					Size int64 `json:"size"`
+				} `json:"all_total"`
+				AllUsed struct {
+					Size int64 `json:"size"`
+				} `json:"all_use"`
+				AllRemain struct {
+					Size int64 `json:"size"`
+				} `json:"all_remain"`
 			} `json:"rt_space_info"`
 		} `json:"data"`
 	}
@@ -310,6 +317,16 @@ func (d *Open115Driver) resolveID(ctx context.Context, vpath string) (string, er
 		return id, nil
 	}
 	d.mu.RUnlock()
+	// Restore a synthetic search parent after application restart, so
+	// queued downloads do not depend on the in-memory search cache.
+	if strings.HasPrefix(clean, "/.clouddeck-search/") {
+		tail := strings.TrimPrefix(clean, "/.clouddeck-search/")
+		if !strings.Contains(tail, "/") {
+			if raw, e := hex.DecodeString(tail); e == nil && len(raw) > 0 {
+				return string(raw), nil
+			}
+		}
+	}
 	// Walk from root
 	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
 	cur := "/"
@@ -389,7 +406,7 @@ func (d *Open115Driver) List(ctx context.Context, dirPath string) ([]FileEntry, 
 				d.pathToSHA1[childPath] = strings.ToLower(strings.TrimSpace(it.SHA1))
 			}
 			cat, ext, mime := ClassifyFile(it.FN, isDir)
-			mt := time.Now().UTC()
+			mt := time.Time{}
 			if it.Upt > 0 {
 				mt = time.Unix(it.Upt, 0).UTC()
 			}
@@ -517,6 +534,10 @@ func (d *Open115Driver) Open(ctx context.Context, filePath string, offset, lengt
 	if resp.StatusCode >= 400 {
 		resp.Body.Close()
 		return nil, 0, "", fmt.Errorf("115 download failed: status %d", resp.StatusCode)
+	}
+	if offset > 0 && (resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset))) {
+		resp.Body.Close()
+		return nil, 0, "", fmt.Errorf("server does not support requested range")
 	}
 	if fileSize <= 0 {
 		fileSize = resp.ContentLength
@@ -665,11 +686,18 @@ func (d *Open115Driver) Search(ctx context.Context, query string, category strin
 		for _, it := range res.Data {
 			isDir := it.Category == "0"
 			cat, ext, mime := ClassifyFile(it.FileName, isDir)
-			vpath := "/" + it.FileName
-			if seenPaths[vpath] && it.ParentID != "" {
-				vpath = "/" + it.ParentID + "/" + it.FileName
+			// Search results may be in unrelated folders with identical names.
+			// Keep search aliases separate from real path cache entries.
+			if it.FileID == "" || it.ParentID == "" || path.Base(it.FileName) != it.FileName || strings.Contains(it.FileName, "\\") || it.FileName == ".." || it.FileName == "." {
+				continue
+			}
+			parent := "/.clouddeck-search/" + hex.EncodeToString([]byte(it.ParentID))
+			vpath := path.Join(parent, it.FileName)
+			if seenPaths[vpath] {
+				continue
 			}
 			seenPaths[vpath] = true
+			d.pathToID[parent] = it.ParentID
 			if it.FileID != "" {
 				d.pathToID[vpath] = it.FileID
 			}

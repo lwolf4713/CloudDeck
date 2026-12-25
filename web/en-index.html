@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="clouddeck-token" content="__CLOUDDECK_TOKEN__" />
+  <meta name="theme-color" content="#F4F7FB" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%233B82F6'/%3E%3Cpath d='M11.5 23.5h13.2a4.3 4.3 0 0 0 .6-8.56A6.5 6.5 0 0 0 12.7 13.8a4.8 4.8 0 0 0-1.2 9.7Z' fill='%23fff'/%3E%3C/svg%3E" />
+  <title>CloudDeck · CloudDeck</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect width="36" height="36" rx="10" fill="url(#cdGrad)"/>
+            <path d="M11.5 23.5h13.2a4.3 4.3 0 0 0 .6-8.56A6.5 6.5 0 0 0 12.7 13.8a4.8 4.8 0 0 0-1.2 9.7Z" fill="#fff" fill-opacity="0.96"/>
+            <rect x="13" y="25.5" width="10" height="2.2" rx="1.1" fill="#fff" fill-opacity="0.65"/>
+            <defs>
+              <linearGradient id="cdGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#3B82F6"/>
+                <stop offset="1" stop-color="#4F46E5"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">CloudDeck <button type="button" class="brand-version" id="brand-version" title="Check for updates">v1.9</button></div>
+          <div class="brand-sub" data-i18n="brandSub">Multi-drive desktop client</div>
+        </div>
+      </div>
+
+      <!-- Drives Switcher -->
+      <div class="sidebar-section">
+        <div class="section-header">
+          <span data-i18n="drives">My drives</span>
+          <button id="btn-add-drive" class="icon-btn-xs" title="Add drive">＋</button>
+        </div>
+        <div id="drive-list" class="drive-list"></div>
+        <div id="quota-card" class="quota-card">
+          <div class="quota-top">
+            <span class="quota-label" data-i18n="storageSpace">Storage</span>
+            <span id="quota-pct" class="quota-pct">--</span>
+          </div>
+          <div class="quota-bar"><div id="quota-fill" class="quota-fill" style="width:0%"></div></div>
+          <div id="quota-detail" class="quota-detail">-- / --</div>
+        </div>
+      </div>
+
+      <!-- Main Nav -->
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <button class="nav-item" data-view="dashboard">
+            <span class="nav-ic">▦</span><span>Dashboard</span>
+          </button>
+          <button class="nav-item active" data-view="files" data-cat="all">
+            <span class="nav-ic">📁</span><span data-i18n="allFiles">All files</span>
+          </button>
+          <button class="nav-item" data-view="global"><span class="nav-ic">⌕</span><span>Search all drives</span></button>
+          <button class="nav-item" data-view="media"><span class="nav-ic">▧</span><span>Media center</span></button>
+          <button class="nav-item" data-view="photos">
+            <span class="nav-ic">🖼️</span><span data-i18n="photoTimeline">Cloud albums</span>
+          </button>
+          <button class="nav-item" data-view="files" data-starred="1">
+            <span class="nav-ic">⭐</span><span data-i18n="starred">Starred</span>
+          </button>
+          <button class="nav-item" data-view="transfers">
+            <span class="nav-ic">⇅</span><span data-i18n="transfers">Transfers</span>
+            <span id="transfer-badge" class="badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-view="vault">
+            <span class="nav-ic">🔐</span><span data-i18n="vault">Encrypted vault</span>
+          </button>
+          <button class="nav-item" data-view="trash">
+            <span class="nav-ic">🗑️</span><span data-i18n="trash">Recycle bin</span>
+          </button>
+        </div>
+
+        <details class="nav-details" id="advanced-nav">
+          <summary>Advanced tools</summary>
+          <div class="nav-group compact">
+          <button class="nav-item" data-view="platform"><span class="nav-ic">◇</span><span>Platform</span></button>
+          <button class="nav-item" data-view="data"><span class="nav-ic">▤</span><span>Data center</span></button>
+          <button class="nav-item" data-view="automation"><span class="nav-ic">⚡</span><span>Automation</span></button>
+          <button class="nav-item" data-view="sync">
+            <span class="nav-ic">🔄</span><span data-i18n="folderSync">Folder sync</span>
+          </button>
+
+          <button class="nav-item" data-view="duplicates"><span class="nav-ic">🧹</span><span data-i18n="duplicates">Duplicate finder</span></button>
+          <button class="nav-item" data-view="storage"><span class="nav-ic">📊</span><span data-i18n="storageAnalyze">Storage analyzer</span></button>
+          <button class="nav-item" data-view="organizer"><span class="nav-ic">✨</span><span data-i18n="organizer">Organize and export</span></button>
+                  </div>
+        </details>
+        <div class="nav-divider"></div>
+        <div class="section-header">
+          <span data-i18n="folderTree">Folder tree</span>
+          <button id="btn-tree-refresh" class="icon-btn-xs" title="Refresh folder tree">↻</button>
+        </div>
+        <div id="folder-tree" class="folder-tree"></div>
+
+        <details class="nav-details" id="categories-nav"><summary>Categories and tags</summary>
+        <div class="nav-divider"></div>
+        <div class="section-header"><span data-i18n="categories">Categories</span></div>
+        <div class="nav-group compact">
+          <button class="nav-item" data-view="files" data-cat="image"><span class="nav-ic">🎨</span><span data-i18n="catImage">Images</span></button>
+          <button class="nav-item" data-view="files" data-cat="video"><span class="nav-ic">🎬</span><span data-i18n="catVideo">Videos</span></button>
+          <button class="nav-item" data-view="files" data-cat="audio"><span class="nav-ic">🎵</span><span data-i18n="catAudio">Audio</span></button>
+          <button class="nav-item" data-view="files" data-cat="doc"><span class="nav-ic">📄</span><span data-i18n="catDoc">Documents</span></button>
+          <button class="nav-item" data-view="files" data-cat="archive"><span class="nav-ic">📦</span><span data-i18n="catArchive">Archives</span></button>
+        </div>
+
+        <div class="nav-divider"></div>
+        <div class="section-header">
+          <span data-i18n="tags">Custom tags</span>
+          <button id="btn-add-tag" class="icon-btn-xs" title="New tag">＋</button>
+        </div>
+        <div id="tag-list" class="tag-list"></div>
+        </details>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item" data-view="settings">
+          <span class="nav-ic">⚙️</span><span data-i18n="settings">Settings</span>
+        </button>
+        <button id="btn-theme-toggle" class="icon-btn" title="Toggle light/dark theme">🌙</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="nav-arrows">
+            <button id="btn-back" class="icon-btn" title="Back">←</button>
+            <button id="btn-forward" class="icon-btn" title="Forward">→</button>
+            <button id="btn-up" class="icon-btn" title="Parent folder">↑</button>
+            <button id="btn-refresh" class="icon-btn" title="Refresh">↻</button>
+          </div>
+          <div id="breadcrumbs" class="breadcrumbs"></div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="search-box">
+            <span class="search-ic">🔍</span>
+            <input id="search-input" type="search" placeholder="Search files / extension..." data-i18n-ph="searchPh" />
+          </div>
+          <select id="sort-select" class="select-pill" title="Sort by">
+            <option value="name:asc">Name A-Z</option>
+            <option value="name:desc">Name Z-A</option>
+            <option value="date:desc">Modified (Newest)</option>
+            <option value="size:desc">File size (Largest)</option>
+            <option value="type:asc">File type</option>
+          </select>
+          <div class="view-switcher" role="group" aria-label="View mode">
+            <button class="view-btn active" data-mode="grid" title="Grid">⊞</button>
+            <button class="view-btn" data-mode="list" title="List">☰</button>
+            <button class="view-btn" data-mode="compact" title="Compact">≡</button>
+            <button class="view-btn" data-mode="poster" title="Poster wall">🎬</button>
+          </div>
+          <button id="btn-cmd-palette" class="icon-btn" title="Command palette (Ctrl+K)">⌘</button>
+          <button id="btn-remote-url" class="btn btn-tonal" title="Remote URL Fetch to drive">🔗 Fetch</button>
+          <button id="btn-mkdir" class="btn btn-tonal" data-i18n="newFolder">New folder</button>
+          <button id="btn-upload" class="btn btn-primary" data-i18n="upload">Upload files</button>
+          <input id="file-upload-input" type="file" multiple hidden />
+        </div>
+      </header>
+
+      <!-- Workspace Body -->
+      <section id="workspace" class="workspace">
+        <!-- Rendered dynamically per active view -->
+      </section>
+
+      <!-- Floating Batch Action Bar -->
+      <div id="batch-bar" class="batch-bar hidden">
+        <span id="batch-count" class="batch-count">Selected 0 items</span>
+        <div class="batch-actions">
+          <button class="btn btn-sm btn-primary" data-batch="download">⬇ Download</button>
+          <button class="btn btn-sm btn-tonal" data-batch="move">📂 Move</button>
+          <button class="btn btn-sm btn-tonal" data-batch="copy">📋 Copy</button>
+          <button class="btn btn-sm btn-tonal" data-batch="batch-rename">✏️ Batch rename</button>
+          <button class="btn btn-sm btn-tonal" data-batch="tag">🏷️ Tags</button>
+          <button class="btn btn-sm btn-tonal" data-batch="star">⭐ Star</button>
+          <button class="btn btn-sm btn-danger" data-batch="delete">🗑️ Move to recycle bin</button>
+          <button class="icon-btn-xs" id="btn-batch-clear" title="Deselect">✕</button>
+        </div>
+      </div>
+
+      <!-- Persistent Mini Audio Player -->
+      <div id="audio-bar" class="audio-bar hidden">
+        <div class="audio-meta">
+          <span class="audio-disc">🎵</span>
+          <div class="audio-title" id="audio-title">--</div>
+        </div>
+        <audio id="audio-el" controls preload="metadata"></audio>
+        <div class="audio-controls">
+          <select id="audio-speed" class="select-pill sm">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <button id="btn-audio-close" class="icon-btn-xs">✕</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <div class="drop-icon">☁️</div>
+      <div class="drop-title" data-i18n="dropTitle">Drop files to upload to this folder</div>
+      <div class="drop-sub" data-i18n="dropSub">Concurrent transfers and speed limits</div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div id="context-menu" class="context-menu hidden"></div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="modal-dialog"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/i18n.js"></script>
+  <script src="/en-app.js"></script>
+  <script src="/en-v11.js"></script>
+  <script src="/en-v17.js"></script>
+  <script src="/en-v18.js"></script>
+  <script src="/en-v19.js"></script>
+  <script src="/en-v20.js"></script>
+</body>
+</html>

@@ -29,7 +29,7 @@
           </svg>
         </div>
         <div class="brand-text">
-          <div class="brand-name">CloudDeck <span class="brand-cn">云匣</span></div>
+          <div class="brand-name">CloudDeck <button type="button" class="brand-version" id="brand-version" title="检查更新">v1.9</button></div>
           <div class="brand-sub" data-i18n="brandSub">全能网盘桌面端</div>
         </div>
       </div>
@@ -60,6 +60,8 @@
           <button class="nav-item active" data-view="files" data-cat="all">
             <span class="nav-ic">📁</span><span data-i18n="allFiles">全部文件</span>
           </button>
+          <button class="nav-item" data-view="global"><span class="nav-ic">⌕</span><span>全网盘搜索</span></button>
+          <button class="nav-item" data-view="media"><span class="nav-ic">▧</span><span>跨盘媒体中心</span></button>
           <button class="nav-item" data-view="photos">
             <span class="nav-ic">🖼️</span><span data-i18n="photoTimeline">云相册</span>
           </button>
@@ -70,9 +72,6 @@
             <span class="nav-ic">⇅</span><span data-i18n="transfers">传输中心</span>
             <span id="transfer-badge" class="badge hidden">0</span>
           </button>
-          <button class="nav-item" data-view="sync">
-            <span class="nav-ic">🔄</span><span data-i18n="folderSync">文件夹同步</span>
-          </button>
           <button class="nav-item" data-view="vault">
             <span class="nav-ic">🔐</span><span data-i18n="vault">加密保险箱</span>
           </button>
@@ -81,23 +80,21 @@
           </button>
         </div>
 
-        <div class="nav-divider"></div>
-        <div class="section-header"><span>跨网盘与自动化 (v1.8)</span></div>
-        <div class="nav-group compact">
-          <button class="nav-item" data-view="global-search"><span class="nav-ic">🌐</span><span>全局搜索与媒体</span></button>
-          <button class="nav-item" data-view="automation"><span class="nav-ic">⚡</span><span>自动化与备份</span></button>
-          <button class="nav-item" data-view="versions"><span class="nav-ic">🛡️</span><span>版本与数据安全</span></button>
-          <button class="nav-item" data-view="alerts"><span class="nav-ic">🚨</span><span>告警与日志</span><span id="alert-badge" class="badge hidden">0</span></button>
-        </div>
+        <details class="nav-details" id="advanced-nav">
+          <summary>高级功能</summary>
+          <div class="nav-group compact">
+          <button class="nav-item" data-view="platform"><span class="nav-ic">◇</span><span>平台管理</span></button>
+          <button class="nav-item" data-view="data"><span class="nav-ic">▤</span><span>数据管理中心</span></button>
+          <button class="nav-item" data-view="automation"><span class="nav-ic">⚡</span><span>自动化中心</span></button>
+          <button class="nav-item" data-view="sync">
+            <span class="nav-ic">🔄</span><span data-i18n="folderSync">文件夹同步</span>
+          </button>
 
-        <div class="nav-divider"></div>
-        <div class="section-header"><span data-i18n="pluginTools">效率工具 (115增强)</span></div>
-        <div class="nav-group compact">
           <button class="nav-item" data-view="duplicates"><span class="nav-ic">🧹</span><span data-i18n="duplicates">重复文件查重</span></button>
           <button class="nav-item" data-view="storage"><span class="nav-ic">📊</span><span data-i18n="storageAnalyze">空间占用分析</span></button>
           <button class="nav-item" data-view="organizer"><span class="nav-ic">✨</span><span data-i18n="organizer">整理与导出</span></button>
-        </div>
-
+                  </div>
+        </details>
         <div class="nav-divider"></div>
         <div class="section-header">
           <span data-i18n="folderTree">目录树</span>
@@ -105,6 +102,7 @@
         </div>
         <div id="folder-tree" class="folder-tree"></div>
 
+        <details class="nav-details" id="categories-nav"><summary>分类与标签</summary>
         <div class="nav-divider"></div>
         <div class="section-header"><span data-i18n="categories">智能分类</span></div>
         <div class="nav-group compact">
@@ -121,6 +119,7 @@
           <button id="btn-add-tag" class="icon-btn-xs" title="新建标签">＋</button>
         </div>
         <div id="tag-list" class="tag-list"></div>
+        </details>
       </nav>
 
       <div class="sidebar-footer">
@@ -235,6 +234,9 @@
   <script src="/i18n.js"></script>
   <script src="/app.js"></script>
   <script src="/v11.js"></script>
+  <script src="/v17.js"></script>
   <script src="/v18.js"></script>
+  <script src="/v19.js"></script>
+  <script src="/v20.js"></script>
 </body>
 </html>

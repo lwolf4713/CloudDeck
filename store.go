@@ -21,25 +21,37 @@ type TagDef struct {
 }
 
 type AppSettings struct {
-	Theme              string `json:"theme"` // "light" or "dark"
+	AutoIndex          bool   `json:"autoIndex"`
+	VideoPlayer        string `json:"videoPlayer"`
+	VideoExecutable    string `json:"videoExecutable"`
+	AudioPlayer        string `json:"audioPlayer"`
+	AudioExecutable    string `json:"audioExecutable"`
+	ImageViewer        string `json:"imageViewer"`
+	ImageExecutable    string `json:"imageExecutable"`
+	FFmpegEnabled      bool   `json:"ffmpegEnabled"`
+	FFmpegPath         string `json:"ffmpegPath"`
+	AutoUpdate         bool   `json:"autoUpdate"`
+	UpdateSource       string `json:"updateSource"`
+	UpdateMirror       string `json:"updateMirror"`
+	Theme              string `json:"theme"`    // "light" or "dark"
 	Language           string `json:"language"` // "zh-CN" or "en"
 	DefaultDownloadDir string `json:"defaultDownloadDir"`
 	MaxConcurrent      int    `json:"maxConcurrent"`
 	SpeedLimitKBps     int    `json:"speedLimitKBps"` // 0 = unlimited
-	AutoLockMinutes      int    `json:"autoLockMinutes"`
-	Autostart            bool   `json:"autostart"`
-	RecycleRetentionDays int    `json:"recycleRetentionDays"`
-	MaxVersionsPerFile   int    `json:"maxVersionsPerFile"`
+	AutoLockMinutes    int    `json:"autoLockMinutes"`
+	Autostart          bool   `json:"autostart"`
 }
 
 type StoreData struct {
-	Settings  AppSettings         `json:"settings"`
-	Stars     map[string]bool     `json:"stars"`     // key: driveID + ":" + path
-	Tags      []TagDef            `json:"tags"`
-	FileTags  map[string][]string `json:"fileTags"`  // key: driveID + ":" + path -> tag IDs
-	SyncTasks        []SyncTask       `json:"syncTasks"`
-	Transfers        []TransferRecord `json:"transfers"`
-	PendingTransfers []TransferRecord `json:"pendingTransfers,omitempty"`
+	Settings         AppSettings               `json:"settings"`
+	Stars            map[string]bool           `json:"stars"` // key: driveID + ":" + path
+	Tags             []TagDef                  `json:"tags"`
+	FileTags         map[string][]string       `json:"fileTags"` // key: driveID + ":" + path -> tag IDs
+	SyncTasks        []SyncTask                `json:"syncTasks"`
+	Transfers        []TransferRecord          `json:"transfers"`
+	PendingDownloads map[string]TransferRecord `json:"pendingDownloads,omitempty"`
+	PendingCrosses   map[string]TransferRecord `json:"pendingCrosses,omitempty"`
+	PendingUploads   map[string]TransferRecord `json:"pendingUploads,omitempty"`
 }
 
 type Store struct {
@@ -410,15 +422,53 @@ func (s *Store) GetSettings() AppSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	st := s.data.Settings
+	if st.VideoPlayer == "" {
+		st.VideoPlayer = "internal"
+	}
+	if st.AudioPlayer == "" {
+		st.AudioPlayer = "internal"
+	}
+	if st.ImageViewer == "" {
+		st.ImageViewer = "internal"
+	}
+	if st.UpdateSource == "" {
+		st.UpdateSource = "github"
+	}
 	if enabled, err := autostartEnabled(); err == nil {
 		st.Autostart = enabled
 	}
 	return st
 }
 
+type settingValidationError string
+
+func (e settingValidationError) Error() string { return string(e) }
+
 func (s *Store) SaveSettings(st AppSettings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !oneOf(st.VideoPlayer, "internal", "vlc", "potplayer", "mpv", "custom") {
+		st.VideoPlayer = "internal"
+	}
+	if !oneOf(st.AudioPlayer, "internal", "vlc", "mpv", "custom") {
+		st.AudioPlayer = "internal"
+	}
+	if !oneOf(st.ImageViewer, "internal", "qview", "custom") {
+		st.ImageViewer = "internal"
+	}
+	if st.UpdateSource != "mirror" {
+		st.UpdateSource = "github"
+	} else if !safeUpdateURL(st.UpdateMirror) {
+		return settingValidationError("Mirror must be a public HTTPS release API URL")
+	}
+	for _, v := range []string{st.VideoExecutable, st.AudioExecutable, st.ImageExecutable, st.FFmpegPath} {
+		if v != "" && !filepath.IsAbs(v) {
+			return settingValidationError("Executable paths must be absolute")
+		}
+	}
+	if st.VideoPlayer == "custom" && st.VideoExecutable == "" || st.AudioPlayer == "custom" && st.AudioExecutable == "" || st.ImageViewer == "custom" && st.ImageExecutable == "" {
+		return settingValidationError("Custom player requires an executable path")
+	}
 	if st.MaxConcurrent < 1 {
 		st.MaxConcurrent = 1
 	}
@@ -430,12 +480,6 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	}
 	if st.AutoLockMinutes < 1 {
 		st.AutoLockMinutes = 15
-	}
-	if st.RecycleRetentionDays < 1 {
-		st.RecycleRetentionDays = 30
-	}
-	if st.MaxVersionsPerFile < 1 {
-		st.MaxVersionsPerFile = 5
 	}
 	if st.Theme != "dark" {
 		st.Theme = "light"
@@ -709,7 +753,7 @@ func (s *Store) DeleteSyncTask(id string) error {
 	return nil
 }
 
-func (s *Store) AddTransferHistory(rec TransferRecord) {
+func (s *Store) AddTransferHistory(rec TransferRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	prev := s.data.Transfers
@@ -718,9 +762,26 @@ func (s *Store) AddTransferHistory(rec TransferRecord) {
 		next = next[:100]
 	}
 	s.data.Transfers = next
+	pending, hadPending := s.data.PendingDownloads[rec.ID]
+	delete(s.data.PendingDownloads, rec.ID)
+	pendingUpload, hadUpload := s.data.PendingUploads[rec.ID]
+	delete(s.data.PendingUploads, rec.ID)
+	cross, hadCross := s.data.PendingCrosses[rec.ID]
+	delete(s.data.PendingCrosses, rec.ID)
 	if err := s.saveStateLocked(); err != nil {
 		s.data.Transfers = prev
+		if hadPending {
+			s.data.PendingDownloads[rec.ID] = pending
+		}
+		if hadUpload {
+			s.data.PendingUploads[rec.ID] = pendingUpload
+		}
+		if hadCross {
+			s.data.PendingCrosses[rec.ID] = cross
+		}
+		return err
 	}
+	return nil
 }
 
 func (s *Store) ListTransferHistory() []TransferRecord {
@@ -743,25 +804,153 @@ func (s *Store) ClearTransferHistory() error {
 	return nil
 }
 
-func (s *Store) SavePendingTransfers(recs []TransferRecord) {
+// Download checkpoints contain paths and file identity, never drive credentials.
+func (s *Store) SavePendingDownload(rec TransferRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cp := make([]TransferRecord, len(recs))
-	copy(cp, recs)
-	if len(cp) > 100 {
-		cp = cp[:100]
+	if s.data.PendingDownloads == nil {
+		s.data.PendingDownloads = map[string]TransferRecord{}
 	}
-	prev := s.data.PendingTransfers
-	s.data.PendingTransfers = cp
+	old, ok := s.data.PendingDownloads[rec.ID]
+	count := len(rec.Tree)
+	for id, r := range s.data.PendingDownloads {
+		if id != rec.ID {
+			count += len(r.Tree)
+		}
+	}
+	if count > 20000 {
+		return errors.New("Pending folder entry limit reached")
+	}
+	if !ok && len(s.data.PendingDownloads) >= 1000 {
+		return errors.New("下载恢复记录已满，请清理异常任务")
+	}
+	s.data.PendingDownloads[rec.ID] = rec
 	if err := s.saveStateLocked(); err != nil {
-		s.data.PendingTransfers = prev
+		if ok {
+			s.data.PendingDownloads[rec.ID] = old
+		} else {
+			delete(s.data.PendingDownloads, rec.ID)
+		}
+		return err
 	}
+	return nil
 }
-
-func (s *Store) ListPendingTransfers() []TransferRecord {
+func (s *Store) PendingDownloads() []TransferRecord {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := make([]TransferRecord, len(s.data.PendingTransfers))
-	copy(out, s.data.PendingTransfers)
+	out := make([]TransferRecord, 0, len(s.data.PendingDownloads))
+	for _, rec := range s.data.PendingDownloads {
+		out = append(out, rec)
+	}
 	return out
+}
+func (s *Store) RemovePendingDownload(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.data.PendingDownloads[id]
+	if !ok {
+		return nil
+	}
+	delete(s.data.PendingDownloads, id)
+	if err := s.saveStateLocked(); err != nil {
+		s.data.PendingDownloads[id] = rec
+		return err
+	}
+	return nil
+}
+
+func (s *Store) SavePendingUpload(rec TransferRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.PendingUploads == nil {
+		s.data.PendingUploads = map[string]TransferRecord{}
+	}
+	old, ok := s.data.PendingUploads[rec.ID]
+	if !ok && len(s.data.PendingUploads) >= 1000 {
+		return errors.New("上传恢复记录已满，请清理异常任务")
+	}
+	s.data.PendingUploads[rec.ID] = rec
+	if e := s.saveStateLocked(); e != nil {
+		if ok {
+			s.data.PendingUploads[rec.ID] = old
+		} else {
+			delete(s.data.PendingUploads, rec.ID)
+		}
+		return e
+	}
+	return nil
+}
+func (s *Store) PendingUploads() []TransferRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]TransferRecord, 0, len(s.data.PendingUploads))
+	for _, r := range s.data.PendingUploads {
+		out = append(out, r)
+	}
+	return out
+}
+func (s *Store) RemovePendingUpload(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.data.PendingUploads[id]
+	if !ok {
+		return nil
+	}
+	delete(s.data.PendingUploads, id)
+	if e := s.saveStateLocked(); e != nil {
+		s.data.PendingUploads[id] = r
+		return e
+	}
+	return nil
+}
+
+func (s *Store) SavePendingCrossBatch(records []TransferRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.PendingCrosses == nil {
+		s.data.PendingCrosses = map[string]TransferRecord{}
+	}
+	count := 0
+	for _, r := range s.data.PendingCrosses {
+		count += len(r.Tree)
+	}
+	for _, r := range records {
+		count += len(r.Tree)
+	}
+	if len(s.data.PendingCrosses)+len(records) > 1000 || count > 20000 {
+		return errors.New("Pending cross-drive task limit reached")
+	}
+	for _, r := range records {
+		s.data.PendingCrosses[r.ID] = r
+	}
+	if e := s.saveStateLocked(); e != nil {
+		for _, r := range records {
+			delete(s.data.PendingCrosses, r.ID)
+		}
+		return e
+	}
+	return nil
+}
+func (s *Store) PendingCross() []TransferRecord {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := []TransferRecord{}
+	for _, r := range s.data.PendingCrosses {
+		out = append(out, r)
+	}
+	return out
+}
+func (s *Store) RemovePendingCross(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.data.PendingCrosses[id]
+	if !ok {
+		return nil
+	}
+	delete(s.data.PendingCrosses, id)
+	if e := s.saveStateLocked(); e != nil {
+		s.data.PendingCrosses[id] = r
+		return e
+	}
+	return nil
 }

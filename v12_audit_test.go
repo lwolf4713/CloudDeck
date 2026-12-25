@@ -408,7 +408,10 @@ func TestTransferRetryGuardAndDynamicSem(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			sem.Acquire(context.Background())
+			if !sem.Acquire(context.Background()) {
+				t.Error("semaphore acquire failed")
+				return
+			}
 			defer sem.Release()
 			v := cur.Add(1)
 			for {
@@ -430,6 +433,7 @@ func TestTransferRetryGuardAndDynamicSem(t *testing.T) {
 	}
 	store, _ := NewStore(t.TempDir())
 	tm := NewTransferManager(store, func(string) (drivers.Driver, error) { return nil, errors.New("unused") })
+	defer tm.Close()
 	tm.mu.Lock()
 	tm.tasks["t-running"] = &activeTransfer{
 		rec:     TransferRecord{ID: "t-running", Status: "running"},

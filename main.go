@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -23,9 +24,22 @@ func main() {
 
 	serverMode := flag.Bool("server", false, "run in headless HTTP server mode")
 	addr := flag.String("addr", "127.0.0.1:0", "listen address (e.g. 127.0.0.1:18515)")
+	platformAddr := flag.String("platform-addr", "", "optional separate remote portal listener")
+	platformHost := flag.String("platform-host", "", "exact portal hostname or IP (no port)")
+	platformCert := flag.String("platform-cert", "", "TLS certificate PEM")
+	platformKey := flag.String("platform-key", "", "TLS private key PEM")
 	dataDir := flag.String("data-dir", "", "custom data directory")
 	_ = flag.Bool("autostart", false, "launched at system startup")
 	flag.Parse()
+	host, _, hostErr := net.SplitHostPort(*addr)
+	if hostErr != nil || (host != "localhost" && (net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback())) {
+		showFatal("本地管理员地址必须为回环地址，例如 127.0.0.1:18515")
+		return
+	}
+	if *platformAddr != "" && (*platformHost == "" || strings.ContainsAny(*platformHost, "/ @\\?#") || strings.Contains(*platformHost, ":") && net.ParseIP(*platformHost) == nil) {
+		showFatal("远程入口必须指定准确的 -platform-host（不含端口）")
+		return
+	}
 
 	startupLog(fmt.Sprintf("CloudDeck v%s starting (serverMode=%v)", AppVersion, *serverMode))
 
@@ -53,6 +67,10 @@ func main() {
 		return
 	}
 	srv := NewServer(store, authToken)
+	if !*serverMode {
+		srv.revealFolder = desktopRevealFunc()
+		srv.desktopMode = true
+	}
 	defer srv.Close()
 
 	ln, err := net.Listen("tcp", *addr)
@@ -61,6 +79,48 @@ func main() {
 		return
 	}
 
+	defer ln.Close()
+	var portalSrv *http.Server
+	if *platformAddr != "" {
+		ph, _, err := net.SplitHostPort(*platformAddr)
+		if err != nil {
+			showFatal("远程监听地址无效")
+			return
+		}
+		localOnly := ph == "localhost" || (net.ParseIP(ph) != nil && net.ParseIP(ph).IsLoopback())
+		var cfg *tls.Config
+		if *platformCert != "" || *platformKey != "" || !localOnly {
+			pair, err := tls.LoadX509KeyPair(*platformCert, *platformKey)
+			if err != nil {
+				showFatal("远程非回环入口必须配置有效 TLS 证书和私钥")
+				return
+			}
+			cfg = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+		}
+		pl, err := net.Listen("tcp", *platformAddr)
+		if err != nil {
+			showFatal("远程入口监听失败：" + err.Error())
+			return
+		}
+		defer pl.Close()
+		if cfg != nil {
+			pl = tls.NewListener(pl, cfg)
+		}
+		portalSrv = &http.Server{Handler: srv.platform.Handler(*platformHost), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 150 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+		go func() {
+			if err := portalSrv.Serve(pl); err != nil && err != http.ErrServerClosed {
+				startupLog("portal server stopped")
+			}
+		}()
+		scheme := "http"
+		if cfg != nil {
+			scheme = "https"
+		}
+		startupLog("platform portal listening " + scheme + "://" + pl.Addr().String())
+		if *serverMode {
+			log.Printf("Platform portal listening %s://%s", scheme, pl.Addr().String())
+		}
+	}
 	httpSrv := &http.Server{
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -87,6 +147,10 @@ func main() {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if portalSrv != nil {
+		_ = portalSrv.Shutdown(ctx)
+		_ = portalSrv.Close()
+	}
 	_ = httpSrv.Shutdown(ctx)
 	startupLog("CloudDeck exited cleanly")
 }

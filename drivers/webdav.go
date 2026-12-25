@@ -201,7 +201,7 @@ func (d *WebDAVDriver) propfind(ctx context.Context, vpath, depth string) ([]Fil
 		if name == "/" || name == "." {
 			name = prop.DisplayName
 		}
-		modTime := time.Now().UTC()
+		modTime := time.Time{}
 		if prop.LastModified != "" {
 			if t, err := http.ParseTime(prop.LastModified); err == nil {
 				modTime = t.UTC()
@@ -293,6 +293,10 @@ func (d *WebDAVDriver) Open(ctx context.Context, filePath string, offset, length
 	if resp.StatusCode >= 400 {
 		resp.Body.Close()
 		return nil, 0, "", fmt.Errorf("webdav GET failed: status %d", resp.StatusCode)
+	}
+	if offset > 0 && (resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset))) {
+		resp.Body.Close()
+		return nil, 0, "", fmt.Errorf("server does not support requested range")
 	}
 	total := resp.ContentLength
 	if cr := resp.Header.Get("Content-Range"); cr != "" {
@@ -416,7 +420,7 @@ func (d *WebDAVDriver) Search(ctx context.Context, query string, category string
 		visited++
 		items, err := d.List(ctx, dir)
 		if err != nil {
-			continue
+			return out, err
 		}
 		for _, it := range items {
 			if it.IsDir {

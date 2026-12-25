@@ -36,7 +36,7 @@ test("v11.js parses cleanly with zero syntax errors and registers v1.1 views", (
   const code = fs.readFileSync("web/v11.js", "utf8");
   new vm.Script(code, { filename: "web/v11.js" });
   assert.ok(code.includes("window.__CD_V11"), "v11 hook must exist");
-  assert.ok(code.includes("potplayer://"), "PotPlayer launcher must exist");
+  assert.ok(code.includes("/api/player/open"), "PotPlayer launcher must exist");
   assert.ok(code.includes("renderPosterWall"), "Poster Wall renderer must exist");
 });
 
@@ -59,14 +59,14 @@ test("v1.6 UI includes narrow-window, keyboard-focus and reduced-motion support"
 });
 
 
-test("release metadata is aligned on v1.8", () => {
+test("release metadata is aligned on v1.9", () => {
   const api = fs.readFileSync("api.go", "utf8");
   const installer = fs.readFileSync("packaging/windows/CloudDeck.iss", "utf8");
   const readme = fs.readFileSync("README.md", "utf8");
-  assert.ok(api.includes('const AppVersion = "1.8"'));
-  assert.ok(fs.readFileSync("web/app.js", "utf8").includes('version: "1.8"'));
-  assert.ok(installer.includes('#define MyAppVersion "1.8"'));
-  assert.ok(installer.includes("VersionInfoVersion=1.8.0.0"));
+  assert.ok(api.includes('const AppVersion = "1.9"'));
+  assert.ok(fs.readFileSync("web/app.js", "utf8").includes('version: "1.9"'));
+  assert.ok(installer.includes('#define MyAppVersion "1.9"'));
+  assert.ok(installer.includes("VersionInfoVersion=1.9.0.0"));
   assert.ok(readme.includes("github.com/lwolf4713/CloudDeck/releases"));
 });
 
@@ -98,13 +98,23 @@ test("v1.6 dashboard view includes drive health, quota and transfer metrics", ()
   assert.ok(css.includes(".dash-health.offline"));
 });
 
-test("v18.js parses cleanly, registers v1.8 views, and has zero inline handlers for strict CSP", () => {
-  const code = fs.readFileSync("web/v18.js", "utf8");
-  new vm.Script(code, { filename: "web/v18.js" });
-  assert.ok(code.includes("window.__CD_V18"), "v18 hook must exist");
-  assert.ok(code.includes("/api/system/metrics"), "system monitor must exist");
-  assert.ok(code.includes("/api/automation/rules"), "automation rules UI must exist");
-  assert.ok(code.includes("/api/backups/plans"), "backup plans UI must exist");
-  assert.ok(code.includes("/api/alerts"), "alerts UI must exist");
-  assert.ok(!/\son(click|error|change|submit)\s*=/i.test(code), "v18.js must not contain inline event attributes");
+test("v1.7 discovery, queue and monitoring integration", () => {
+ const code = fs.readFileSync("web/v17.js", "utf8");
+ const app = fs.readFileSync("web/app.js", "utf8");
+ const html = fs.readFileSync("web/index.html", "utf8");
+ new vm.Script(code);
+ for (const part of ["/api/search/global","/api/system/monitor","AbortController","item.driveId"]) assert.ok(code.includes(part), part);
+ for(const part of ["/api/transfers/cross","confirmMove","data-tact=\"forget\"","sys-cpu"]) assert.ok(app.includes(part), part);
+ assert.ok(html.includes('data-view="global"')&&html.includes('data-view="media"')&&html.includes('/v17.js'));
+});
+
+test("v1.9 all localized resources parse and have no hard-coded CJK strings", () => {
+ for(const name of ["app","v11","v17","v18","v19","v20","platform"]){
+  const js=fs.readFileSync("web/en-"+name+".js","utf8");
+  new vm.Script(js,{filename:name});
+  assert.ok(!/[\u3400-\u9fff]/u.test(js),name+" still contains untranslated source text");
+ }
+ const enHTML=fs.readFileSync("web/en-index.html","utf8");
+ assert.ok(enHTML.includes("/en-app.js"));assert.ok(!/[\u3400-\u9fff]/u.test(enHTML));
+ assert.ok(fs.readFileSync("web/en-app.js","utf8").includes("Open containing folder"));
 });

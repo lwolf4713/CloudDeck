@@ -3,34 +3,19 @@
 
   const CD = () => window.__CD;
 
-  function absStreamURL(driveId, filePath) {
-    const { TOKEN } = CD();
-    const q = new URLSearchParams({ driveId, path: filePath, token: TOKEN });
-    return window.location.origin + "/api/stream?" + q.toString();
-  }
-
-  function launchExternalPlayer(player, driveId, filePath) {
-    const url = absStreamURL(driveId, filePath);
-    const schemes = {
-      potplayer: "potplayer://" + url,
-      mpv: "mpv://" + url,
-      vlc: "vlc://" + url,
-      iina: "iina://weblink?url=" + encodeURIComponent(url),
-      nplayer: "nplayer-" + url,
-    };
-    const target = schemes[player];
-    if (!target) return;
-    window.location.href = target;
-    CD().toast("已调用外部播放器: " + player.toUpperCase(), "success");
+  async function launchExternalPlayer(player, driveId, filePath) {
+    try{await CD().api("/api/player/open",{method:"POST",json:{player,driveId,path:filePath}});CD().toast("已启动外部应用","success");}
+    catch(e){CD().toast(e.message,"error");}
   }
 
   async function copyStreamURL(driveId, filePath) {
-    const url = absStreamURL(driveId, filePath);
+    let url="";
     try {
+      url=(await CD().api("/api/media/link",{method:"POST",json:{driveId,path:filePath}})).url;
       await navigator.clipboard.writeText(url);
       CD().toast("已复制直链地址到剪贴板", "success");
     } catch {
-      CD().toast("直链: " + url, "info");
+      CD().toast(url?"直链: " + url:"无法生成直链", "info");
     }
   }
 
@@ -63,28 +48,32 @@
   }
 
   // ---------- 1. Collapsible Sidebar Folder Tree ----------
-  const expandedTree = new Set(["/"]);
+  const treeExpansions=new Map();
   const treeCache = new Map();
+  let treeSeq=0;
 
   async function loadFolderTree() {
     const container = document.getElementById("folder-tree");
     if (!container || !CD()) return;
     const { state, api, esc, navigateTo } = CD();
     if (!state.activeDriveId) return;
-
+    const driveId=state.activeDriveId,seq=++treeSeq;
+    if(!treeExpansions.has(driveId))treeExpansions.set(driveId,new Set(["/"]));
+    const expandedTree=treeExpansions.get(driveId);
     async function fetchChildren(p) {
-      const key = state.activeDriveId + ":" + p;
-      if (treeCache.has(key)) return treeCache.get(key);
+      const key = driveId + ":" + p;
+      const cache=treeCache.get(key);
+      if(cache&&Date.now()-cache.at<15000)return cache.items;
       try {
-        const res = await api("/api/tree?driveId=" + encodeURIComponent(state.activeDriveId) + "&path=" + encodeURIComponent(p));
-        treeCache.set(key, res.folders || []);
+        const res = await api("/api/tree?driveId=" + encodeURIComponent(driveId) + "&path=" + encodeURIComponent(p));
+        treeCache.set(key, {at:Date.now(),items:res.folders||[]});
         return res.folders || [];
       } catch { return []; }
     }
 
     async function renderNode(p, label) {
       const isOpen = expandedTree.has(p);
-      const isActive = state.view === "files" && state.currentPath === p;
+      const isActive = state.activeDriveId===driveId && state.view === "files" && state.currentPath === p;
       let childrenHtml = "";
       if (isOpen) {
         const kids = await fetchChildren(p);
@@ -103,10 +92,13 @@
       </div>`;
     }
 
-    container.innerHTML = await renderNode("/", "根目录");
+    const html=await renderNode("/", "根目录");
+    if(seq!==treeSeq||state.activeDriveId!==driveId)return;
+    container.innerHTML=html;
     container.querySelectorAll("[data-tree-toggle]").forEach(el => {
       el.onclick = e => {
         e.stopPropagation();
+        if(state.activeDriveId!==driveId)return;
         const tp = el.dataset.treeToggle;
         if (expandedTree.has(tp)) expandedTree.delete(tp); else expandedTree.add(tp);
         loadFolderTree();
@@ -114,6 +106,7 @@
     });
     container.querySelectorAll("[data-tree-path]").forEach(el => {
       el.onclick = () => {
+        if(state.activeDriveId!==driveId)return;
         const tp = el.dataset.treePath;
         expandedTree.add(tp);
         navigateTo(tp);
@@ -123,14 +116,14 @@
   }
 
   // ---------- 2. Media Poster Wall View (115Master-inspired) ----------
-  function renderPosterWall(ws) {
+  function renderPosterWall(ws,visible) {
     const { state, esc, fmtBytes, fileIcon, thumbURL, openEntry, openPreviewModal } = CD();
     if (!state.items.length) {
       ws.innerHTML = '<div class="empty-state"><div class="ic">🎬</div><div class="title">当前目录暂无媒体文件</div></div>';
       return;
     }
     ws.innerHTML = `<div class="poster-grid">
-      ${state.items.map(it => {
+      ${(visible||state.items).map(it => {
         const m = it.media || {};
         const title = m.cleanTitle || it.name;
         const posterUrl = m.posterPath ? thumbURL(state.activeDriveId, m.posterPath) : (it.category === "image" ? thumbURL(state.activeDriveId, it.path) : "");
@@ -515,8 +508,8 @@
       <button class="btn btn-sm btn-tonal" data-ep="potplayer">PotPlayer</button>
       <button class="btn btn-sm btn-tonal" data-ep="mpv">MPV</button>
       <button class="btn btn-sm btn-tonal" data-ep="vlc">VLC</button>
-      <button class="btn btn-sm btn-tonal" data-ep="iina">IINA</button>
-      <button class="btn btn-sm btn-tonal" data-ep="nplayer">nPlayer</button>
+      
+      
       <button class="btn btn-sm btn-tonal" id="ep-copy-url">🔗 复制直链</button>
       <span id="ep-sub-wrap" style="margin-left:auto;display:inline-flex;gap:5px;align-items:center;"></span>
     `;
@@ -646,7 +639,7 @@
       else if (view === "storage") await renderStorageView(ws);
       else if (view === "organizer") renderOrganizerView(ws);
     },
-    renderPosterWall,
+    renderPosterWall, refreshFolderTree:loadFolderTree,
     openBatchRenameModal: openEnhancedBatchRename,
     enhancePreviewModal,
     extendContextMenu(items, entry, paths) {

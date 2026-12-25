@@ -75,13 +75,17 @@ func (d *S3Driver) buildURL(key string, query url.Values) (*url.URL, error) {
 }
 
 func (d *S3Driver) signAndDo(ctx context.Context, method, key string, query url.Values, body []byte, extraHeaders map[string]string) (*http.Response, error) {
-	u, err := d.buildURL(key, query)
-	if err != nil {
-		return nil, err
-	}
 	var bodyReader io.Reader
 	if body != nil {
 		bodyReader = bytes.NewReader(body)
+	}
+	sum := sha256.Sum256(body)
+	return d.signAndDoReader(ctx, method, key, query, bodyReader, int64(len(body)), hex.EncodeToString(sum[:]), extraHeaders, d.client)
+}
+func (d *S3Driver) signAndDoReader(ctx context.Context, method, key string, query url.Values, bodyReader io.Reader, size int64, payloadHash string, extraHeaders map[string]string, client *http.Client) (*http.Response, error) {
+	u, err := d.buildURL(key, query)
+	if err != nil {
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
 	if err != nil {
@@ -90,8 +94,12 @@ func (d *S3Driver) signAndDo(ctx context.Context, method, key string, query url.
 	now := time.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
 	dateStamp := now.Format("20060102")
-	payloadSum := sha256.Sum256(body)
-	payloadHash := hex.EncodeToString(payloadSum[:])
+	if bodyReader != nil {
+		req.ContentLength = size
+		if size == 0 {
+			req.Body = http.NoBody
+		}
+	}
 
 	req.Header.Set("Host", u.Host)
 	req.Header.Set("X-Amz-Date", amzDate)
@@ -126,7 +134,7 @@ func (d *S3Driver) signAndDo(ctx context.Context, method, key string, query url.
 			d.accessKey, scope, signedHeaders, sig)
 		req.Header.Set("Authorization", auth)
 	}
-	return d.client.Do(req)
+	return client.Do(req)
 }
 
 func hmacSHA256(key []byte, data string) []byte {
@@ -197,8 +205,10 @@ func buildCanonicalHeaders(req *http.Request) (string, string) {
 }
 
 type s3ListResult struct {
-	Contents       []s3Object       `xml:"Contents"`
-	CommonPrefixes []s3CommonPrefix `xml:"CommonPrefixes"`
+	IsTruncated           bool             `xml:"IsTruncated"`
+	NextContinuationToken string           `xml:"NextContinuationToken"`
+	Contents              []s3Object       `xml:"Contents"`
+	CommonPrefixes        []s3CommonPrefix `xml:"CommonPrefixes"`
 }
 type s3Object struct {
 	Key          string `xml:"Key"`
@@ -234,56 +244,70 @@ func (d *S3Driver) List(ctx context.Context, dirPath string) ([]FileEntry, error
 	if prefix != "" {
 		q.Set("prefix", prefix)
 	}
-	resp, err := d.signAndDo(ctx, http.MethodGet, "", q, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("s3 list failed: status %d", resp.StatusCode)
-	}
-	var res s3ListResult
-	if err := xml.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	out := make([]FileEntry, 0, len(res.CommonPrefixes)+len(res.Contents))
-	for _, cp := range res.CommonPrefixes {
-		p := "/" + strings.TrimSuffix(cp.Prefix, "/")
-		name := path.Base(p)
-		out = append(out, FileEntry{
-			ID:       p,
-			Name:     name,
-			Path:     p,
-			IsDir:    true,
-			Category: "folder",
-			MimeType: "inode/directory",
-			ModTime:  time.Now().UTC(),
-		})
-	}
-	for _, obj := range res.Contents {
-		if obj.Key == prefix || strings.HasSuffix(obj.Key, "/") {
-			continue
+	out := make([]FileEntry, 0)
+	for page := 0; page < 50; page++ {
+		resp, err := d.signAndDo(ctx, http.MethodGet, "", q, nil, nil)
+		if err != nil {
+			return nil, err
 		}
-		p := "/" + strings.TrimPrefix(obj.Key, "/")
-		name := path.Base(p)
-		modTime, _ := time.Parse(time.RFC3339, obj.LastModified)
-		cat, ext, mime := ClassifyFile(name, false)
-		out = append(out, FileEntry{
-			ID:       p,
-			Name:     name,
-			Path:     p,
-			IsDir:    false,
-			Size:     obj.Size,
-			ModTime:  modTime.UTC(),
-			MimeType: mime,
-			Category: cat,
-			Ext:      ext,
-		})
+		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, ErrUnauthorized
+		}
+		if resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return nil, fmt.Errorf("s3 list failed: status %d", resp.StatusCode)
+		}
+		var res s3ListResult
+		err = xml.NewDecoder(resp.Body).Decode(&res)
+		resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		for _, cp := range res.CommonPrefixes {
+			p := "/" + strings.TrimSuffix(cp.Prefix, "/")
+			name := path.Base(p)
+			out = append(out, FileEntry{
+				ID:       p,
+				Name:     name,
+				Path:     p,
+				IsDir:    true,
+				Category: "folder",
+				MimeType: "inode/directory",
+				ModTime:  time.Now().UTC(),
+			})
+		}
+		for _, obj := range res.Contents {
+			if obj.Key == prefix || strings.HasSuffix(obj.Key, "/") {
+				continue
+			}
+			p := "/" + strings.TrimPrefix(obj.Key, "/")
+			name := path.Base(p)
+			modTime, _ := time.Parse(time.RFC3339, obj.LastModified)
+			cat, ext, mime := ClassifyFile(name, false)
+			out = append(out, FileEntry{
+				ID:       p,
+				Name:     name,
+				Path:     p,
+				IsDir:    false,
+				Size:     obj.Size,
+				ModTime:  modTime.UTC(),
+				MimeType: mime,
+				Category: cat,
+				Ext:      ext,
+			})
+		}
+		if !res.IsTruncated {
+			return out, nil
+		}
+		if res.NextContinuationToken == "" || res.NextContinuationToken == q.Get("continuation-token") {
+			return nil, errors.New("S3 incomplete listing")
+		}
+		q.Set("continuation-token", res.NextContinuationToken)
 	}
-	return out, nil
+	return nil, errors.New("S3 listing limit exceeded")
+
 }
 
 func (d *S3Driver) Stat(ctx context.Context, filePath string) (FileEntry, error) {
@@ -360,6 +384,10 @@ func (d *S3Driver) Open(ctx context.Context, filePath string, offset, length int
 	if resp.StatusCode >= 400 {
 		resp.Body.Close()
 		return nil, 0, "", fmt.Errorf("s3 get failed: status %d", resp.StatusCode)
+	}
+	if offset > 0 && (resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset))) {
+		resp.Body.Close()
+		return nil, 0, "", fmt.Errorf("server does not support requested range")
 	}
 	total := resp.ContentLength
 	if cr := resp.Header.Get("Content-Range"); cr != "" {
@@ -452,44 +480,60 @@ func (d *S3Driver) Delete(ctx context.Context, filePath string, permanent bool) 
 func (d *S3Driver) Search(ctx context.Context, query string, category string) ([]FileEntry, error) {
 	q := strings.ToLower(strings.TrimSpace(query))
 	catFilter := strings.ToLower(strings.TrimSpace(category))
-	resp, err := d.signAndDo(ctx, http.MethodGet, "", url.Values{"list-type": {"2"}, "max-keys": {"1000"}}, nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("s3 search failed: status %d", resp.StatusCode)
-	}
-	var res s3ListResult
-	if err := xml.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
+	params := url.Values{"list-type": {"2"}, "max-keys": {"1000"}}
 	var out []FileEntry
-	for _, obj := range res.Contents {
-		if strings.HasSuffix(obj.Key, "/") {
-			continue
+	for page := 0; page < 20; page++ {
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
-		p := "/" + strings.TrimPrefix(obj.Key, "/")
-		name := path.Base(p)
-		cat, ext, mime := ClassifyFile(name, false)
-		if catFilter != "" && catFilter != "all" && cat != catFilter {
-			continue
+		resp, err := d.signAndDo(ctx, http.MethodGet, "", params, nil, nil)
+		if err != nil {
+			return out, err
 		}
-		if q != "" && !strings.Contains(strings.ToLower(name), q) {
-			continue
+		if resp.StatusCode >= 300 {
+			resp.Body.Close()
+			return out, fmt.Errorf("s3 search failed: status %d", resp.StatusCode)
 		}
-		modTime, _ := time.Parse(time.RFC3339, obj.LastModified)
-		out = append(out, FileEntry{
-			ID: p, Name: name, Path: p, Size: obj.Size, ModTime: modTime.UTC(), MimeType: mime, Category: cat, Ext: ext,
-		})
+		var res s3ListResult
+		err = xml.NewDecoder(resp.Body).Decode(&res)
+		resp.Body.Close()
+		if err != nil {
+			return out, err
+		}
+		for _, obj := range res.Contents {
+			if strings.HasSuffix(obj.Key, "/") {
+				continue
+			}
+			p := "/" + strings.TrimPrefix(obj.Key, "/")
+			name := path.Base(p)
+			cat, ext, mime := ClassifyFile(name, false)
+			if catFilter != "" && catFilter != "all" && cat != catFilter {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(name), q) {
+				continue
+			}
+			modTime, _ := time.Parse(time.RFC3339, obj.LastModified)
+			out = append(out, FileEntry{ID: p, Name: name, Path: p, Size: obj.Size, ModTime: modTime.UTC(), MimeType: mime, Category: cat, Ext: ext})
+			if len(out) >= 2000 {
+				return out, nil
+			}
+		}
+		if !res.IsTruncated {
+			return out, nil
+		}
+		if res.NextContinuationToken == "" || params.Get("continuation-token") == res.NextContinuationToken {
+			return out, errors.New("S3 pagination token missing or repeated")
+		}
+		params.Set("continuation-token", res.NextContinuationToken)
 	}
 	return out, nil
 }
 
-func (d *S3Driver) ListTrash(ctx context.Context) ([]TrashItem, error)        { return []TrashItem{}, nil }
-func (d *S3Driver) RestoreTrash(ctx context.Context, trashID string) error    { return ErrUnsupported }
-func (d *S3Driver) DeleteTrash(ctx context.Context, trashID string) error     { return ErrUnsupported }
-func (d *S3Driver) EmptyTrash(ctx context.Context) error                      { return ErrUnsupported }
+func (d *S3Driver) ListTrash(ctx context.Context) ([]TrashItem, error)     { return []TrashItem{}, nil }
+func (d *S3Driver) RestoreTrash(ctx context.Context, trashID string) error { return ErrUnsupported }
+func (d *S3Driver) DeleteTrash(ctx context.Context, trashID string) error  { return ErrUnsupported }
+func (d *S3Driver) EmptyTrash(ctx context.Context) error                   { return ErrUnsupported }
 func (d *S3Driver) Hash(ctx context.Context, filePath string) (HashResult, error) {
 	rc, _, _, err := d.Open(ctx, filePath, 0, 0)
 	if err != nil {

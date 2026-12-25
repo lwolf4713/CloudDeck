@@ -1,0 +1,985 @@
+云匣	CloudDeck
+全能网盘桌面端	Multi-drive desktop client
+我的网盘	My drives
+添加网盘	Add drive
+存储空间	Storage
+总览仪表盘	Dashboard
+全部文件	All files
+全网盘搜索	Search all drives
+跨盘媒体中心	Media center
+云相册	Cloud albums
+星标收藏	Starred
+传输中心	Transfers
+平台管理	Platform
+数据管理中心	Data center
+自动化中心	Automation
+文件夹同步	Folder sync
+加密保险箱	Encrypted vault
+回收站	Recycle bin
+效率工具	Power tools
+增强	enhanced
+重复文件查重	Duplicate finder
+空间占用分析	Storage analyzer
+整理与导出	Organize and export
+目录树	Folder tree
+刷新目录树	Refresh folder tree
+智能分类	Categories
+图片	Images
+视频	Videos
+音频	Audio
+文档	Documents
+压缩包	Archives
+自定义标签	Custom tags
+新建标签	New tag
+系统设置	Settings
+切换深浅色主题	Toggle light/dark theme
+后退	Back
+前进	Forward
+上级目录	Parent folder
+刷新	Refresh
+搜索文件	Search files
+后缀	extension
+排序方式	Sort by
+名称	Name
+修改时间	Modified
+最新	Newest
+文件大小	File size
+最大	Largest
+文件类型	File type
+视图模式	View mode
+网格视图	Grid
+列表视图	List
+紧凑视图	Compact
+影视海报墙	Poster wall
+命令面板	Command palette
+远程	Remote
+抓取到网盘	Fetch to drive
+抓取	Fetch
+新建文件夹	New folder
+上传文件	Upload files
+已选	Selected
+项	items
+下载	Download
+移动	Move
+复制	Copy
+批量重命名	Batch rename
+标签	Tags
+星标	Star
+移入回收站	Move to recycle bin
+取消选择	Deselect
+释放文件即可上传到当前目录	Drop files to upload to this folder
+支持多文件并发队列与断点限速	Concurrent transfers and speed limits
+请求超时	Request timed out
+请检查网络或网盘服务状态后重试	Check the network or drive and retry
+初始化失败	Initialization failed
+编辑网盘	Edit drive
+移除挂载	Remove mount
+已用	Used
+共	total
+按需动态容量	Dynamic storage capacity
+网盘	Drive
+云相册时间轴	Photo timeline
+本地文件夹同步	Local folder sync
+目标网盘已移除	Destination drive was removed
+请重新挂载	Reconnect the drive
+该	This
+搜索结果没有真实目录路径	search result has no real folder path
+无法定位	Cannot locate
+正在加载文件夹	Loading folder
+所在文件夹已打开	Folder opened
+但记录中的文件可能已移动或删除	but the recorded file may have moved or been deleted
+无法打开文件夹	Cannot open folder
+重试	Retry
+返回根目录	Go to root
+加载文件失败	Failed to load files
+当前目录为空	This folder is empty
+点击右上角	Click the top-right
+或直接将文件拖拽到此窗口	or drop files here
+打开文件夹	Open folder
+文件夹	Folder
+大小	Size
+操作	Actions
+更多	More
+在线预览	Preview
+播放	Play
+加入下载队列	Add to download queue
+重命名	Rename
+移动到	Move to
+复制到	Copy to
+设置标签	Set tags
+取消星标	Unstar
+标为星标	Add star
+属性与校验和	Properties and checksums
+旋转	Rotate
+画中画	Picture-in-picture
+加载字幕	Load subtitles
+加载中	Loading
+计算	Calculate
+浏览器直下	Browser download
+路径	Path
+关闭	Close
+当前浏览器不支持画中画	Picture-in-picture is unavailable
+已加载字幕	Subtitle loaded
+无法加载文本预览	Unable to load text preview
+正在计算	Calculating
+与	and
+计算失败	Calculation failed
+云相册暂无照片	No photos yet
+上传图片到网盘后	Upload images to your drive
+将按拍摄	they will be grouped by capture
+修改时间自动聚合展示	or modification date
+张	photos
+加载云相册失败	Failed to load photos
+正在检查网盘连接与容量	Checking drive connections and capacity
+仪表盘加载失败	Failed to load dashboard
+连接正常	Connected
+连接异常	Connection issue
+对象存储容量由服务商管理	Object storage capacity is managed by its provider
+服务未提供容量数据	Capacity not reported by provider
+剩余	Remaining
+存储总览	Storage overview
+集中查看网盘连接	View drive connections
+容量与传输运行状态	capacity and transfer activity
+刷新状态	Refresh status
+在线网盘	Online drives
+活动任务	Active tasks
+当前上传速度	Upload speed
+当前下载速度	Download speed
+系统资源	System resources
+物理内存和非回环网卡实时采样	Live physical memory and non-loopback network sampling
+磁盘容量见下方本地网盘	Disk capacity is shown for local drives below
+使用率	usage
+物理内存使用率	Physical memory usage
+运行时内存	Runtime memory
+系统网络速率	System network rate
+网盘连接	Drive connections
+连接检查采用并发请求	Connection checks run concurrently
+单个网盘异常不会影响其他结果	One failing drive does not block others
+检查时间	Checked at
+还没有添加网盘	No drives added yet
+先添加一个	Add a
+或本地存储	or local storage drive
+传输概况	Transfer overview
+当前任务的汇总信息	Summary of current tasks
+打开传输中心	Open transfers
+正在传输	Transferring
+异常待处理	Needs attention
+累计完成	Completed total
+离线网盘	Offline drives
+传输记录加载失败	Failed to load transfers
+未知网盘	Unknown drive
+本地下载目录	Local download folder
+文件所在位置	File location
+完整目录路径	Full folder path
+原目录不存在	Original folder no longer exists
+仍可复制历史路径	You can still copy its recorded path
+文件可能已移动或删除	The file may have moved or been deleted
+当前模式不能直接打开系统文件夹	This mode cannot open system folders directly
+请在本机文件管理器中打开此路径	Open this path in your local file manager
+复制此目录路径	Copy this folder path
+复制路径	Copy path
+路径已复制	Path copied
+已选中路径	Path selected
+请手动复制	Copy manually
+已打开所在目录	Containing folder opened
+但文件可能已移动或删除	but the file may have moved or been deleted
+已打开所在文件夹	Folder opened
+排队中	Queued
+传输中	Transferring
+已暂停	Paused
+已完成	Completed
+失败	Failed
+已取消	Canceled
+统一管理上传	Manage uploads
+跨盘传输与失败恢复	cross-drive transfers and recovery
+并发	Concurrent
+限速	Speed limit
+不限速	Unlimited
+进行中	In progress
+待处理异常	Needs attention
+任务队列	Task queue
+完成记录	Completed history
+清空记录	Clear history
+任务状态每	Task status updates every
+秒自动更新	seconds
+暂无传输任务	No transfer tasks
+暂无完成记录	No completed transfers
+上传	Upload
+下载或跨盘传输后	download or transfer files across drives
+任务会显示在这里	your tasks will appear here
+完整性校验中	Verifying integrity
+剩余约	about
+秒	sec
+跨盘移动	Cross-drive move
+跨盘复制	Cross-drive copy
+传输进度	Transfer progress
+打开所在文件夹	Open containing folder
+暂停	Pause
+继续	Resume
+重新尝试	Retry
+移除	Remove
+取消	Cancel
+下载失败后可从已保存的断点重试	Failed downloads can resume from saved checkpoints
+重启应用也可恢复	including after restart
+续传完成后验证完整文件	Resumed transfers are verified
+跨盘任务拒绝同名目标	Cross-drive transfers refuse existing targets
+移动验证成功后尝试源文件回收	Moves recycle the source after verification
+移除此异常任务和其托管暂存文件	Remove this stopped task and its managed temporary file
+已传输的目标文件不会被删除	Transferred destination files will not be deleted
+操作失败	Action failed
+清空完成记录	Clear completed history
+已传输的文件不会被删除	Transferred files will not be deleted
+本地文件夹同步与备份	Local folder sync and backup
+将电脑本地目录增量上传或镜像同步到任意已挂载网盘	Incrementally upload or mirror a local folder to a mounted drive
+支持	Supports
+预演与冲突策略	preview and conflict policies
+新建同步任务	New sync task
+尚未创建同步任务	No sync tasks yet
+支持增量上传	Supports incremental uploads
+镜像同步与定时执行	mirroring and scheduled runs
+镜像同步	Mirror sync
+增量上传	Incremental upload
+冲突	Conflict
+每	Every
+分钟	minutes
+预演	Preview
+立即同步	Sync now
+删除	Delete
+本地目录	Local directory
+云端目标	Cloud destination
+上次执行	Last run
+同步预演结果	Sync preview
+预计上传	Expected uploads
+跳过	Skip
+目标路径	Destination path
+原因	Reason
+预演失败	Preview failed
+同步完成	Sync complete
+同步失败	Sync failed
+新建本地文件夹同步任务	New local folder sync task
+任务名称	Task name
+例如	e.g.
+工作文档每日备份	Daily work document backup
+本地文件夹路径	Local folder path
+目标网盘	Destination drive
+云端目标目录	Cloud destination folder
+同步模式	Sync mode
+清理云端多余文件	remove extra destination files
+冲突策略	Conflict policy
+覆盖云端	Overwrite destination
+跳过冲突	Skip conflicts
+保留两者	Keep both
+定时同步间隔	Scheduled interval
+表示仅手动	means manual only
+保存任务	Save task
+未命名同步任务	Untitled sync task
+同步任务已保存	Sync task saved
+初始化加密保险箱	Initialize encrypted vault
+采用	Uses
+次迭代	iterations
+本地加密	local encryption
+保护敏感文件与隐私文档	to protect sensitive files and private documents
+设置主密码	Set master password
+至少	At least
+位	characters
+请输入保险箱主密码	Enter the vault master password
+创建并解锁保险箱	Create and unlock vault
+保险箱已创建并解锁	Vault created and unlocked
+加密保险箱已锁定	Vault is locked
+输入主密码解密查看私密文件	Enter the master password to decrypt your private files
+空闲	Idle
+分钟自动上锁	minutes until automatic lock
+主密码	Master password
+请输入主密码	Enter master password
+解锁保险箱	Unlock vault
+保险箱已解锁	Vault unlocked
+密码错误或解锁失败	Incorrect password or unlock failed
+已解锁	Unlocked
+本地加密存储	Local encrypted storage
+个私密文件	private files
+加密存入文件	Encrypt and add files
+立即锁定	Lock now
+保险箱为空	Vault is empty
+点击	Click
+保护重要证件	Protect important identity documents
+合同或私密资料	contracts or private files
+文件名	Filename
+存入时间	Added at
+解密下载	Decrypt and download
+已加密存入保险箱	Encrypted and stored in vault
+已删除的文件可随时一键还原到原路径	Restore deleted files to their original paths where supported
+清空回收站	Empty recycle bin
+回收站为空	Recycle bin is empty
+原路径	Original path
+删除时间	Deleted at
+还原	Restore
+彻底删除	Delete permanently
+彻底清空回收站	Permanently empty recycle bin
+此操作无法撤销	This cannot be undone
+已清空回收站	Recycle bin emptied
+文件已还原	File restored
+彻底删除此文件	Permanently delete this file
+纯正开源协议	Open-source
+安全零侵入	local management
+外观与传输偏好	Appearance and transfer preferences
+界面主题	Theme
+浅色珍珠蓝	Light
+深邃午夜蓝	Dark
+界面语言	Language
+简体中文	Simplified Chinese
+默认下载保存目录	Default download folder
+最大并发传输数	Max concurrent transfers
+传输限速	Transfer speed limit
+表示不限速	means unlimited
+保险箱空闲自动锁定	Vault auto-lock idle time
+开机自动启动	Launch at startup
+保存设置	Save settings
+官方开放平台接入指南	Official open platform setup guide
+严格遵循	follows the
+官方开放平台	official open platform
+正规	official
+授权规范	authorization standards
+绝不抓取私有	Never scrapes private
+或绕过官方限制	or bypasses official restrictions
+前往	Go to
+注册开发者账号并创建应用	Register a developer account and create an app
+获取您的	Get your
+点击左侧	Click on the left
+选择	Select
+官方开放	Official open
+输入	Enter
+后可一键发起官方	to start the official
+设备扫码授权	device QR authorization
+或直接填入已获授权的	or enter an existing authorized
+如果您已使用	If you already use
+群晖	Synology
+绿联	UGREEN
+也可直接通过	you can also connect via
+协议零门槛挂载	protocol
+系统设置已保存	Settings saved
+编辑网盘挂载	Edit drive mount
+添加新网盘	Add new drive
+网盘类型	Drive type
+本地	Local
+局域网共享目录	Network shared folder
+兼容存储	compatible storage
+显示名称	Display name
+家庭	Home
+云盘	Cloud drive
+测试连接	Test connection
+保存挂载	Save mount
+本地或局域网路径	Local or network path
+或	or
+地址	Address
+用户名	Username
+密码	Password
+允许访问局域网	Allow LAN access
+本机地址	local addresses
+模式	mode
+允许局域网地址	Allow LAN addresses
+开放平台	Open platform
+填入您在	Enter the
+申请的	requested at
+官方	Official
+授权令牌	Authorization token
+可选	optional
+用于自动续期	for automatic renewal
+发起官方	Start official
+设备授权	device authorization
+严格走	Uses
+流程	flow
+已获取授权码	Authorization code received
+请在	Please
+扫码确认后点击测试	Scan and confirm, then test
+正在测试连接	Testing connection
+连接成功	Connection successful
+连接失败	Connection failed
+网盘已保存	Drive saved
+至少保留一个网盘	Keep at least one drive
+已移除网盘挂载	Drive mount removed
+添加前缀	Add prefix
+添加后缀	Add suffix
+查找文本	Find text
+要替换的文字	Text to replace
+替换为	Replace with
+新文字	New text
+序号模板	Sequence template
+覆盖上面规则	overrides rules above
+起始序号	Start number
+执行重命名	Rename
+批量重命名完成	Batch rename complete
+源网盘不存在	Source drive does not exist
+源网盘	Source drive
+目标目录	Destination folder
+已存在	already exists
+我确认目标文件完整性验证通过后	I confirm that after verifying the destination
+将源文件移入回收站	the source can be moved to the recycle bin
+确认	Confirm
+跨盘移动目前仅支持本地源网盘	Cross-drive moves currently require a local source
+其他网盘请使用复制	Use copy for other drives
+跨盘任务进入传输中心	Cross-drive tasks appear in Transfers
+仅支持文件	Files only
+可多选	multiple selection supported
+拒绝同名覆盖	No overwrites
+直连不能作为目标	direct connect is not a destination
+单文件暂限	Per-file limit
+同一网盘内使用原有复制或移动操作	Use normal copy or move within the same drive
+跨盘任务已加入队列	Cross-drive tasks queued
+移动完成	Move complete
+复制完成	Copy complete
+设置自定义标签	Set custom tags
+应用标签	Apply tags
+标签已更新	Tags updated
+文件夹名称	Folder name
+创建	Create
+已创建文件夹	Folder created
+新名称	New name
+保存	Save
+重命名成功	Rename successful
+已加入星标收藏	Added to starred
+已取消星标	Star removed
+彻底删除所选文件	Permanently delete selected files
+确认删除所选文件	Delete selected files
+支持回收站的网盘可还原	Drives with recycle-bin support can restore files
+其他网盘可能永久删除	Other drives may delete permanently
+已彻底删除	Permanently deleted
+已移入回收站	Moved to recycle bin
+个任务已加入队列	tasks queued
+个未加入	not queued
+批量传输结果	Batch transfer results
+文件	Files
+失败原因	Failure reason
+每批最多	Up to
+个文件	files per batch
+暂不支持整文件夹下载	Folder downloads are not supported yet
+请打开目录并选择文件	Open a folder and select files
+文件夹暂不支持直接下载	Folder downloads are not supported
+仅加入选中的文件	Queue selected files only
+请先打开实际目标文件夹	Open the actual destination folder first
+上传失败	Upload failed
+新建自定义标签	New custom tag
+标签名称	Tag name
+家庭相册	Family album
+颜色	Color
+标签已创建	Tag created
+已调用外部播放器	External player launched
+已复制直链地址到剪贴板	Direct link copied to clipboard
+直链	Direct URL
+导出失败	Export failed
+已导出	Exported
+清单	List
+根目录	Root
+当前目录暂无媒体文件	No media in this folder
+进入	Open
+用	with
+重复文件查重与清理	Find and clean duplicates
+按	By
+精准哈希或	exact hash or
+快速扫描	quick scan
+一键智能保留并安全移入回收站	Keep selected copies and recycle the rest
+精准哈希查重	Exact hash
+极速查重	Quick match
+开始扫描	Start scan
+查找网盘重复文件	to find duplicate files
+安全优先	Safety first
+清理时默认移入回收站	Cleanup uses the recycle bin where supported
+可随时还原	with recovery available
+正在扫描并计算重复文件	Scanning and comparing duplicate files
+查重失败	Duplicate scan failed
+未发现重复文件	No duplicate files found
+共扫描	Scanned
+空间非常整洁	No duplicate matches
+扫描文件总数	Scanned files
+重复文件组	Duplicate groups
+多余副本数	Extra copies
+预计可释放空间	Potential space savings
+智能勾选	Smart select
+保留最新	Keep newest
+保留路径最短	Keep shortest path
+清空勾选	Clear selection
+组	groups
+单文件	Single file
+份	copies
+可释放	Reclaimable
+请先勾选要清理的副本	Select the copies to remove first
+已将	Recycled
+个重复副本移入回收站	duplicate copies to the recycle bin
+正在分析网盘空间占用	Analyzing drive storage
+其他	Other
+一眼定位最占空间的大文件夹与文件类型分布	Find large folders and storage by file type
+重新分析	Analyze again
+总占用空间	Total occupied space
+文件总数	Total files
+文件夹总数	Total folders
+最大单文件	Largest file
+按文件类型占用	Storage by file type
+大文件夹	Large folders
+点击跳转	Click to open
+文件数	File count
+占用	Used
+暂无子目录	No subfolders
+大文件	Large files
+暂无文件	No files
+空间分析失败	Storage analysis failed
+效率整理与批量导出	Organize and batch export
+参考	Inspired by
+热门插件打造	popular tools
+空文件夹清理	Empty folder cleanup
+子目录一键扁平化提取与播放列表	Flatten subfolders and export playlists
+文件清单导出	Export file list
+预演扫描	Preview scan
+清理空目录	Clean empty folders
+子目录扁平化提取	Flatten subfolders
+将子目录文件提取到父目录	Move files from subfolders into their parent
+仅提取单文件子目录	Only subfolders containing one file
+预演提取	Preview flattening
+执行提取	Flatten
+批量导出当前目录文件清单	Export current folder file list
+播放列表	Playlist
+导出	Export
+表格	Table
+导出纯文本路径	Export plain text paths
+未发现空文件夹	No empty folders found
+发现	Found
+个空目录	empty folders
+空目录清理完成	Empty folder cleanup complete
+没有符合条件的可提取子目录	No matching subfolders to flatten
+计划提取	Planned moves
+已提取	Moved
+个文件并清理	files and cleaned
+扁平化提取完成	Flattening complete
+正则	Regex
+剧集批量重命名	Batch episode rename
+正则表达式	Regular expression
+分组	Group
+替换结果	Replacement
+剧集	Episodes
+覆盖查找替换	Overrides find and replace
+大小写	Letter case
+保持大小写	Keep case
+全部小写	Lowercase
+全部大写	Uppercase
+首字母大写	Title case
+启用正则	Enable regex
+一键清理广告标签	Remove advertising tags
+域名	Domain
+规则错误	Rule error
+外部播放器	External player
+复制直链	Copy direct URL
+同目录字幕	Subtitles in folder
+字幕提前	Subtitle earlier
+字幕延后	Subtitle later
+已挂载字幕	Loaded subtitle
+偏移	Offset
+直链抓取到网盘	Fetch direct URL to drive
+公开	Public
+下载链接	Download link
+保存到云端目录	Save to destination folder
+自定义文件名	Custom filename
+留空自动识别	Leave blank to auto-detect
+安全保护	Safety
+自动拦截本机与内网元数据地址	Blocks local and internal metadata addresses
+防护	protection
+抓取完成后将通过传输队列写入目标网盘	After fetching, the file is queued for upload to the destination drive
+开始抓取	Start fetch
+抓取中	Fetching
+远程文件已加入上传队列	Remote file queued for upload
+抓取失败	Fetch failed
+切换为影视海报墙视图	Switch to poster wall
+打开重复文件查重	Open duplicate finder
+打开空间占用分析	Open storage analyzer
+打开空目录清理	Open empty folder cleanup
+扁平化	Flatten
+链接抓取到网盘	Fetch URL to drive
+导出当前目录为	Export current folder as
+切换深色	Toggle dark
+浅色主题	light theme
+打开加密保险箱	Open vault
+打开系统设置	Open settings
+输入关键词快速直达功能	Type to find commands
+复制直链地址	Copy direct URL
+导出所选为	Export selected as
+所有类型	All types
+不可用	Unavailable
+逻辑核心	logical cores
+搜索未返回真实目录	search returned no real parent folder
+暂无法定位	cannot locate
+文件仍可预览	the file can still be previewed
+所在目录	Containing folder
+搜索结果	Search results
+没有可搜索的网盘	No searchable drives
+个结果	results
+每个网盘最多显示	Up to
+受驱动扫描范围限制	per drive, subject to scan limits
+打开	Open
+目录	Folder
+没有找到匹配文件	No matching files
+更换关键词或分类	Change the query or category
+也可检查上方网盘搜索状态	or check the drive search status above
+搜索所有已连接网盘	Search all connected drives
+输入文件名	Enter a filename
+或选择一个文件类型开始	or select a file type to get started
+正在并发搜索网盘	Searching drives concurrently
+搜索失败	Search failed
+汇聚所有网盘中的图片与视频	Browse images and videos across drives
+直接预览	Preview
+定位或复制	locate or copy
+一次检索所有已连接网盘	Search all connected drives in one place
+快速定位文件与分类	find files and categories quickly
+关键词	Keyword
+搜索媒体名称	Search media names
+文件名或后缀	Filename or extension
+网盘范围	Drive scope
+全部网盘	All drives
+搜索	Search
+跨盘同步	Cross-drive sync
+智能归档	Smart archive
+增量备份	Incremental backup
+跨盘查重	Cross-drive duplicates
+清理重复文件	Clean duplicates
+运行中	Running
+有冲突	Conflicts
+已中断	Interrupted
+编辑自动化规则	Edit automation rule
+新建自动化规则	New automation rule
+规则名称	Rule name
+规则类型	Rule type
+源文件夹	Source folder
+第二	Secondary
+目标文件夹	Destination folder
+同步方向	Sync direction
+同步有效	for sync
+单向	One-way
+双向	Two-way
+冲突处理	Conflict handling
+跳过并保留	Skip and keep
+保留冲突副本	Keep conflict copies
+文件分类	File category
+所有	All
+最小文件大小	Minimum file size
+字节	bytes
+不限	unlimited
+最大文件大小	Maximum file size
+执行周期	Schedule
+仅手动	Manual only
+每日	Daily
+每周	Weekly
+每月	Monthly
+自定义间隔	Custom interval
+启用定时执行	Enable scheduled runs
+不会删除源文件	Source files are not deleted
+规则扫描最多	Rule scan supports up to
+文件及	files and
+同步	Sync
+归档及备份均禁止覆盖和自动删除	archive and backup never overwrite or auto-delete
+查重仅产生报告	Duplicate scans only create reports
+建议先预演	Preview before running
+规则已保存	Rule saved
+源	Source
+目标	Destination
+结果	Result
+待执行	Pending
+没有文件操作	No file operations planned
+正在生成预演	Generating preview
+正在扫描目录与验证哈希	Scanning folders and checking hashes
+预演有效	Preview valid for
+运行时重新验证源和目标	Source and destination are rechecked at runtime
+仅新增文件	New files only
+不覆盖	No overwrites
+不传播删除	No delete propagation
+个文件计划	planned file operations
+组重复文件	duplicate groups
+重复组	Duplicate group
+保留	Keep
+确认清理一个副本	Confirm removing one copy
+执行预演	Run preview
+确认执行本次非覆盖预演	Run this non-overwriting plan
+请选不同文件	Choose different files
+将选定本地副本移入回收站	Move the selected local copy to recycle bin
+保留文件会重新校验	Retained copy will be rechecked
+备份快照	Backup snapshots
+恢复到新文件路径	Restore to a new path
+不会覆盖不同内容	Different content will not be overwritten
+健康状态	Health status
+原文件	Original file
+恢复	Restore
+恢复文件	Restore file
+恢复至网盘	Restore to drive
+新文件路径	New file path
+验证并恢复	Verify and restore
+恢复完成	Restore complete
+规则调度	Rule scheduling
+查重与备份	duplicate scans and backup
+默认禁止覆盖与自动删除	No overwrites or automatic deletion by default
+新建规则	New rule
+自动化规则	Automation rules
+异常记录	Alerts
+自动化数据库异常	Automation database error
+已停止写入	Writes stopped
+规则	Rules
+运行日志	Run log
+告警	Alerts
+备份与恢复	Backup and restore
+已启用	Enabled
+下次	Next
+编辑	Edit
+启用	Enable
+取消任务	Cancel task
+删除规则	Delete rule
+还没有自动化规则	No automation rules yet
+然后生成预演	then generate a preview
+详情	Details
+暂无运行记录	No run history
+校验	Verify
+浏览	Browse
+健康检查	Health check
+移除清单	Remove manifest
+暂无成功备份快照	No successful backup snapshots
+不会删除备份数据或历史	Backup files and history will not be deleted
+个相同文件	identical files
+校验中	Verifying
+仅移除快照清单	Remove only the snapshot manifest
+备份对象不会被删除	Backup objects will not be deleted
+恢复记录将丢失	Restore history will be lost
+可用	Ready
+构建中	Building
+未建立	Not indexed
+旧索引保留	Previous index retained
+中断	Interrupted
+全部	All
+本地索引	Local index
+智能文件夹	Smart folders
+数据空间治理和备份历史	storage governance and backup history
+索引搜索	Index search
+索引管理	Manage index
+数据治理	Data governance
+版本历史	Version history
+健康	Health
+数据中心暂不可用	Data center unavailable
+构建搜索索引	Build search index
+最多	Up to
+每个网盘	per drive
+失败不会替换最近成功的索引	Failure retains the latest successful index
+选择网盘	Select drive
+索引小型纯文本内容	Index small plain-text files
+明文本地缓存	local plaintext cache
+正在构建	Building
+建立	Build
+刷新索引	Refresh index
+包含文本	Includes text
+元数据	Metadata
+最近成功	Last success
+内容索引会在本地	Content indexing stores
+缓存中保存可搜索的明文文本	searchable plaintext in the local cache
+确认开启	Enable it
+检索中	Searching
+个索引结果	indexed results
+索引可能不是实时状态	Index may not be up to date
+定位前请确认文件仍存在	Check that files still exist
+未找到结果	No results
+请先建立索引或调整条件	Build an index or adjust your filters
+上一页	Previous
+第	Page
+页	page
+下一页	Next
+已授权文本内容	Authorized text content
+年度报告	Annual report
+类型	Type
+最小大小	Minimum size
+早于日期	Before date
+不早于日期	On or after date
+保存为智能文件夹	Save as smart folder
+虚拟筛选	Virtual filter
+不移动文件	Does not move files
+删除虚拟文件夹	Delete virtual folder
+智能文件夹名称	Smart folder name
+移除虚拟文件夹	Remove virtual folder
+不会删除文件	Files will not be deleted
+索引文件大小	Indexed file size
+已索引文件	Indexed files
+各网盘分类占用	Storage by drive and category
+基于上次成功索引	Based on the last successful index
+不等同网盘配额	Not the drive quota
+请先建立索引	Build an index first
+存储治理建议	Storage recommendations
+按文件大小与修改日期检索长期未修改的大文件	Find large files with older modification dates
+不代表未访问	This does not indicate last access
+先预演备份	Preview backups first
+再处理文件	before handling files
+避免自动删除	Avoid automatic deletion
+筛选一年前的大文件	Find large files older than one year
+读取备份版本	Loading backup versions
+快照	Snapshots
+待核验	Unverified
+异常	Error
+备份健康与清单	Backup health and manifests
+健康状态来自最近一次完整哈希检查	Health is from the latest full hash check
+不是实时保证	Not a real-time guarantee
+重新校验	Verify again
+导出快照清单	Export snapshot manifest
+暂无快照	No snapshots
+请在自动化中心创建备份规则	Create a backup rule in Automation
+搜索原始文件路径	Search original file path
+搜索版本	Search versions
+快照时间	Snapshot time
+状态	Status
+访问令牌	Access token
+仅显示一次	Shown once
+通过安全渠道将访问令牌交给用户	Share the access token through a secure channel
+令牌不会再次显示	The token will not be shown again
+不要将它放在	Never put it in
+或日志中	or logs
+复制令牌	Copy token
+完成	Done
+已复制	Copied
+请选择并手动复制	Select and copy manually
+创建平台账户	Create platform account
+账户名称	Account name
+角色	Role
+查看者	Viewer
+操作员	Operator
+仅现有安全规则	existing safe rules only
+令牌有效天数	Token validity (days)
+授权网盘	Allowed drives
+默认不授权	None by default
+生成账户与令牌	Create account and token
+多用户授权	Multi-user authorization
+远程门户	Remote portal
+设备登记与扩展通知	device registration and notifications
+账户与权限	Accounts and permissions
+扩展模块	Extensions
+设备登记	Registered devices
+平台审计	Platform audit
+远程部署	Remote deployment
+平台配置损坏	Platform configuration is corrupt
+访问已关闭	Access disabled
+请检查数据目录	Check the data directory
+访问账户	Access accounts
+管理员通过本地入口维护	Managed through the local admin interface
+远程账户仅可使用明确授权的网盘	Remote accounts can only access explicitly granted drives
+新建账户	New account
+已停用	Disabled
+有效期	Expires
+授权	Grants
+无	None
+轮换令牌	Rotate token
+停用	Disable
+尚无远程账户	No remote accounts yet
+旧令牌失效	The old token becomes invalid
+停用账户	Disable account
+移除账户及设备登记	Remove account and its devices
+内置模块	Built-in module
+最后登记	Last seen
+尚无已登记设备	No registered devices yet
+操作员可在远程门户登记	Operators can register from the remote portal
+尚无事件	No events yet
+远程门户默认关闭	Remote portal is disabled by default
+必须显式启动独立监听端口	Explicitly start a separate listener
+公网或局域网监听要求	Public or LAN listeners require
+证书和准确	certificate and exact
+本地管理员入口始终仅监听回环地址	The local admin interface only listens on loopback
+使用自己的域名	Use your own domain
+合法证书及防火墙	valid certificate and firewall
+远程门户不提供删除	The remote portal does not provide deletion
+覆盖	overwrite
+凭证管理或任意脚本执行	credential management or arbitrary script execution
+退出	Log out
+访问你的云存储	Access your cloud storage
+输入管理员分配的访问令牌	Enter the access token supplied by your administrator
+令牌只保留在当前页面内存中	The token is retained only in this page's memory
+连接门户	Connect
+云存储工作台	Cloud workspace
+仅显示已授权的数据	Only authorized data appears
+索引结果可能不是实时状态	Index results may not be current
+路径或已索引文本	path or indexed text
+全部授权网盘	All allowed drives
+操作员可预演并执行现有安全规则	Operators can preview and run existing safe rules
+查看者仅浏览	Viewers have read-only access
+任务动态	Task activity
+刷新任务	Refresh tasks
+本设备名称	Device name
+登记心跳	Register device
+令牌无效或已撤销	Token invalid or revoked
+请求失败	Request failed
+手动	Manual
+项计划操作	planned operations
+组重复项	duplicate groups
+仅执行已批准的非破坏性规则	Only approved non-destructive rules will run
+确认执行	Confirm run
+已提交任务	Task submitted
+暂无记录	No records
+没有匹配结果	No matching results
+若尚未建立索引	If the index has not been built
+请联系管理员	contact your administrator
+无授权网盘	No allowed drives
+已登记心跳	Device heartbeat registered
+任务通知	Task notifications
+设备监控	Device monitor
+记录自动化任务完成和异常事件	Log automation completion and errors
+接受已授权客户端的心跳登记	Accept authorized client heartbeats
+下载示例	Download sample
+云端约五分钟轮询	cloud drives approximately every five minutes
+保存一次	Save once
+保存并检测更新	Save and check for updates
+内置播放器	Built-in player
+分类与标签	Categories and tags
+双击文件即可按偏好打开	double-click files to open with your preference
+发现新版本	New version available
+启动后自动检测更新	Automatically check for updates after startup
+国内镜像	Domestic mirror
+图片查看器	Image viewer
+图片查看器路径	Image viewer executable
+实际取决于扫描耗时	actual timing depends on scan duration
+导入	Import
+导入扩展	Import extension
+将占用部分	This will use some
+已启动外部应用	External application launched
+已安装	Detected
+常用设置	General settings
+开发者邮箱	Developer email
+开始转码预览	Start transcoded preview
+开放平台服务正在调整	The open platform service is undergoing changes
+开源个人云存储管理工具	Open-source personal cloud storage manager
+开源协议	License
+当前已是最新版本	You are running the latest version
+打开新版发布页	Open latest release page
+扩展不能执行脚本	Extensions cannot execute scripts
+搜索预设	search presets
+播放与图片查看	Playback and image viewing
+支持文件和文件夹	Files and folders are supported
+改用内置预览	Using built-in preview instead
+无法生成直链	Could not create media link
+更新与关于	Updates and About
+更新来源	Update source
+更新检测失败	Update check failed
+未安装外部应用时会返回内置预览	Falls back to built-in preview if external software is unavailable
+未检测到	Not detected
+本地网盘约半分钟	Local drives approximately every half minute
+检测中	Checking
+检测本地组件	Detect installed components
+正在检测更新	Checking for updates
+的	
+直连上传仍需官方权限与真实接口验证	direct uploads still require official permission and live API verification
+移除扩展	Remove extension
+第三方搜索扩展	Third-party search extensions
+自动刷新已建立的搜索索引	Automatically refresh existing search indexes
+自定义	Custom
+自定义程序	Custom application
+视频播放器	Video player
+视频播放器路径	Video player executable
+请选择小于	Choose a file smaller than
+读取凭证或删除文件	access credentials or delete files
+转码期间不能随机定位	seeking is unavailable during transcoding
+转码预览	transcoded preview
+镜像	mirror
+问题反馈	Feedback
+音乐播放器	Music player
+音乐播放器路径	Music player executable
+高级功能	Advanced tools
+高级设置	Advanced settings
+默认关闭	Off by default
+挂载	mount
+直连暂不支持上传	direct integration does not support uploads yet
+请使用已授权的	use an authorized
+远程下载	Remote download
+检查更新	Check for updates

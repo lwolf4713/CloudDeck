@@ -411,13 +411,13 @@ func (d *LocalDriver) Delete(ctx context.Context, filePath string, permanent boo
 	if err := os.MkdirAll(d.trashDir(), 0o755); err != nil {
 		return err
 	}
+	items, err := d.loadTrashMetaLocked()
+	if err != nil {
+		return err
+	}
 	id := randomID()
 	dst := filepath.Join(d.trashDir(), id)
 	if err := os.Rename(full, dst); err != nil {
-		return err
-	}
-	items, err := d.loadTrashMetaLocked()
-	if err != nil {
 		return err
 	}
 	size := info.Size()
@@ -432,7 +432,15 @@ func (d *LocalDriver) Delete(ctx context.Context, filePath string, permanent boo
 		Size:         size,
 		DeletedAt:    time.Now().UTC(),
 	})
-	return d.saveTrashMetaLocked(items)
+	if err := d.saveTrashMetaLocked(items); err != nil {
+		if _, statErr := os.Lstat(full); os.IsNotExist(statErr) {
+			if rollback := os.Rename(dst, full); rollback != nil {
+				return errors.Join(err, rollback)
+			}
+		}
+		return err
+	}
+	return nil
 }
 
 func dirSize(p string) int64 {
@@ -586,4 +594,33 @@ func (d *LocalDriver) Hash(ctx context.Context, filePath string) (HashResult, er
 	}
 	defer rc.Close()
 	return ComputeHashes(rc)
+}
+
+// Reject symbolic links and hidden transfer/private folders rather than silently
+// omitting them in a recursive transfer (especially a move).
+func (d *LocalDriver) ValidateTransferTree(ctx context.Context, p string) error {
+	full, _, e := d.resolve(p)
+	if e != nil {
+		return e
+	}
+	count := 0
+	return filepath.WalkDir(full, func(name string, de fs.DirEntry, e error) error {
+		count++
+		if count > 5001 {
+			return errors.New("Folder exceeds 5000 entries")
+		}
+		if e != nil {
+			return e
+		}
+		if e = ctx.Err(); e != nil {
+			return e
+		}
+		if de.Type()&os.ModeSymlink != 0 {
+			return errors.New("Symbolic links in folder transfers are not supported")
+		}
+		if name != full && (de.Name() == localTrashDirName || strings.HasPrefix(de.Name(), ".clouddeck_tmp_") || strings.HasPrefix(de.Name(), ".clouddeck-download-")) {
+			return errors.New("Folder contains private transfer data")
+		}
+		return nil
+	})
 }

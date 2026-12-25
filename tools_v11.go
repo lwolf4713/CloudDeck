@@ -947,6 +947,13 @@ func RemoteURLDownloadToDrive(ctx context.Context, tm *TransferManager, store *S
 	if strings.TrimSpace(targetDir) == "" {
 		targetDir = "/"
 	}
+	if !safeUploadFilename(fileName) {
+		return TransferRecord{}, errors.New("无效远程文件名")
+	}
+	targetDir, err = drivers.CleanRemotePath(targetDir)
+	if err != nil {
+		return TransferRecord{}, err
+	}
 	remotePath := path.Join(targetDir, fileName)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -968,24 +975,24 @@ func RemoteURLDownloadToDrive(ctx context.Context, tm *TransferManager, store *S
 		return TransferRecord{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
+	if resp.StatusCode != http.StatusOK {
 		return TransferRecord{}, fmt.Errorf("remote server returned HTTP %d", resp.StatusCode)
+	}
+	const maxRemoteBytes int64 = 512 << 20
+	if resp.ContentLength > maxRemoteBytes {
+		return TransferRecord{}, errors.New("远程抓取上限 512 MiB，未创建任务")
 	}
 
 	stagedDir := filepath.Join(store.DataDir(), "staging")
 	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
 		return TransferRecord{}, err
 	}
-	rid, err := randomHexStrict(6)
+	f, err := os.CreateTemp(stagedDir, "url-*")
 	if err != nil {
 		return TransferRecord{}, err
 	}
-	tmpPath := filepath.Join(stagedDir, "url-"+rid+"-"+fileName)
-	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return TransferRecord{}, err
-	}
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 512<<20))
+	tmpPath := f.Name()
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxRemoteBytes+1))
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
@@ -995,7 +1002,11 @@ func RemoteURLDownloadToDrive(ctx context.Context, tm *TransferManager, store *S
 		_ = os.Remove(tmpPath)
 		return TransferRecord{}, closeErr
 	}
-	rec, err := tm.EnqueueUpload(driveID, remotePath, tmpPath, n)
+	if n > maxRemoteBytes || (resp.ContentLength >= 0 && n != resp.ContentLength) {
+		_ = os.Remove(tmpPath)
+		return TransferRecord{}, errors.New("远程文件超出 512 MiB 或响应长度不符，未创建任务")
+	}
+	rec, err := tm.EnqueueStagedUpload(driveID, remotePath, tmpPath, n)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return TransferRecord{}, err
