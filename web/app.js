@@ -4,7 +4,8 @@
   const TOKEN = document.querySelector('meta[name="clouddeck-token"]')?.content || "";
 
   const state = {
-    version: "1.0",
+    version: "1.6",
+    dashboard: null,
     drives: [],
     quotas: {},
     settings: { theme: "light", language: "zh-CN", maxConcurrent: 3, speedLimitKBps: 0, autoLockMinutes: 15 },
@@ -96,17 +97,59 @@
   }
 
   async function api(url, opts = {}) {
-    const headers = Object.assign({ "Authorization": "Bearer " + TOKEN }, opts.headers || {});
-    if (opts.json !== undefined) {
+    const {
+      json,
+      timeoutMs = 60000,
+      signal: callerSignal,
+      ...requestOptions
+    } = opts;
+    const headers = Object.assign(
+      { "Authorization": "Bearer " + TOKEN },
+      requestOptions.headers || {}
+    );
+    if (json !== undefined) {
       headers["Content-Type"] = "application/json";
-      opts.body = JSON.stringify(opts.json);
+      requestOptions.body = JSON.stringify(json);
     }
-    const resp = await fetch(url, Object.assign({}, opts, { headers }));
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data.error || ("HTTP " + resp.status));
+
+    // Every API call gets a bounded lifetime. Preserve caller cancellation as well.
+    const controller = new AbortController();
+    let timeoutId = null;
+    const abortFromCaller = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) abortFromCaller();
+      else callerSignal.addEventListener("abort", abortFromCaller, { once: true });
     }
-    return data;
+    if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+      timeoutId = setTimeout(() => controller.abort(new Error("CloudDeck request timeout")), timeoutMs);
+    }
+
+    try {
+      const resp = await fetch(url, Object.assign({}, requestOptions, {
+        headers,
+        signal: controller.signal,
+      }));
+      const contentType = resp.headers.get("content-type") || "";
+      let data = {};
+      if (contentType.includes("application/json")) {
+        data = await resp.json().catch(() => ({}));
+      } else {
+        const bodyText = await resp.text().catch(() => "");
+        if (bodyText) data = { error: bodyText.slice(0, 500) };
+      }
+      if (!resp.ok) {
+        throw new Error(data.error || data.message || ("HTTP " + resp.status));
+      }
+      return data;
+    } catch (err) {
+      if (controller.signal.aborted && !callerSignal?.aborted) {
+        throw new Error("请求超时，请检查网络或网盘服务状态后重试");
+      }
+      throw err;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      callerSignal?.removeEventListener("abort", abortFromCaller);
+    }
   }
 
   function toast(msg, type = "info") {
@@ -249,7 +292,8 @@
     updateBatchBar();
     renderBreadcrumbs();
     const ws = document.getElementById("workspace");
-    if (state.view === "files") await loadFiles();
+    if (state.view === "dashboard") await loadDashboard();
+    else if (state.view === "files") await loadFiles();
     else if (state.view === "photos") await loadPhotos();
     else if (state.view === "transfers") await loadTransfers();
     else if (state.view === "sync") await loadSync();
@@ -265,6 +309,7 @@
     const drvName = drv ? drv.name : "网盘";
     if (state.view !== "files") {
       const titles = {
+        dashboard: "▦ 总览仪表盘",
         photos: "🖼️ 云相册时间轴",
         transfers: "⇅ 传输中心",
         sync: "🔄 本地文件夹同步",
@@ -726,9 +771,80 @@
         badge.classList.add("hidden");
       }
       if (state.view === "transfers") renderTransfers();
+      else if (state.view === "dashboard") updateDashboardTransferStats();
     } catch {}
     clearTimeout(state.pollTimer);
     state.pollTimer = setTimeout(pollTransfers, 1500);
+  }
+
+  async function loadDashboard() {
+    const ws = document.getElementById("workspace");
+    ws.innerHTML = `<div class="dashboard-loading"><span class="spinner"></span> 正在检查网盘连接与容量…</div>`;
+    try {
+      state.dashboard = await api("/api/dashboard", { timeoutMs: 30000 });
+      renderDashboard();
+    } catch (err) {
+      ws.innerHTML = `<div class="empty-state"><div class="ic">⚠️</div><div class="title">仪表盘加载失败</div><div>${esc(err.message)}</div><button class="btn btn-primary" id="btn-dashboard-retry">重试</button></div>`;
+      document.getElementById("btn-dashboard-retry")?.addEventListener("click", loadDashboard);
+    }
+  }
+
+  function updateDashboardTransferStats() {
+    if (state.view !== "dashboard") return;
+    let running = 0, failed = 0, uploadBps = 0, downloadBps = 0;
+    for (const task of state.transfersActive) {
+      if (["queued", "running", "paused"].includes(task.status)) running++;
+      if (["failed", "canceled"].includes(task.status)) failed++;
+      if (task.status === "running") {
+        if (task.direction === "upload") uploadBps += Number(task.speedBps) || 0;
+        else downloadBps += Number(task.speedBps) || 0;
+      }
+    }
+    const put = (id, value) => { const el = document.getElementById(id); if (el) el.textContent = value; };
+    put("dash-active-count", String(running));
+    put("dash-running-count", String(state.transfersActive.filter(t => t.status === "running").length));
+    put("dash-failed-count", String(failed));
+    put("dash-completed-count", String(state.transfersHistory.length));
+    put("dash-upload-speed", fmtBytes(uploadBps) + "/s");
+    put("dash-download-speed", fmtBytes(downloadBps) + "/s");
+  }
+
+  function renderDashboard() {
+    const ws = document.getElementById("workspace");
+    const data = state.dashboard || {};
+    const summary = data.summary || {};
+    const drives = data.drives || [];
+    const pct = q => q && q.total > 0 ? Math.max(0, Math.min(100, q.used / q.total * 100)) : null;
+    const quotaCards = drives.map(d => {
+      const q = d.quota;
+      const p = pct(q);
+      const statusLabel = d.status === "online" ? "连接正常" : "连接异常";
+      const quotaText = p === null ? (d.type === "s3" ? "对象存储容量由服务商管理" : "服务未提供容量数据") : `${fmtBytes(q.used)} / ${fmtBytes(q.total)} · 剩余 ${fmtBytes(q.free)}`;
+      return `<article class="dash-drive-card">
+        <div class="dash-drive-head"><span class="dash-drive-icon">${driveIcon(d.type)}</span><div class="dash-drive-name"><strong>${esc(d.name)}</strong><small>${esc(d.type.toUpperCase())}</small></div><span class="dash-health ${d.status === "online" ? "online" : "offline"}"><i></i>${statusLabel}</span></div>
+        <div class="dash-quota-label"><span>存储空间</span><b>${p === null ? "—" : `${p.toFixed(1)}%`}</b></div>
+        <div class="dash-quota-track"><span style="width:${p === null ? 0 : p}%"></span></div>
+        <div class="dash-quota-detail">${esc(quotaText)}</div>
+        ${d.error ? `<div class="dash-drive-error">${esc(d.error)}</div>` : ""}
+      </article>`;
+    }).join("");
+    const lastChecked = data.checkedAt ? fmtDate(data.checkedAt) : "—";
+    ws.innerHTML = `<section class="dashboard-view">
+      <div class="dashboard-welcome"><div><div class="eyebrow">CLOUDDECK WORKSPACE</div><h1>存储总览</h1><p>集中查看网盘连接、容量与传输运行状态。</p></div><button class="btn btn-tonal" id="btn-dashboard-refresh">↻ 刷新状态</button></div>
+      <div class="dashboard-kpis">
+        <article class="dash-kpi"><span class="dash-kpi-icon blue">☁</span><div><strong>${Number(summary.onlineCount) || 0}<small> / ${Number(summary.driveCount) || 0}</small></strong><span>在线网盘</span></div></article>
+        <article class="dash-kpi"><span class="dash-kpi-icon green">⇅</span><div><strong id="dash-active-count">${Number(summary.activeTransfers) || 0}</strong><span>活动任务</span></div></article>
+        <article class="dash-kpi"><span class="dash-kpi-icon violet">↑</span><div><strong id="dash-upload-speed">${fmtBytes(summary.uploadBps || 0)}<small>/s</small></strong><span>当前上传速度</span></div></article>
+        <article class="dash-kpi"><span class="dash-kpi-icon cyan">↓</span><div><strong id="dash-download-speed">${fmtBytes(summary.downloadBps || 0)}<small>/s</small></strong><span>当前下载速度</span></div></article>
+      </div>
+      <div class="dashboard-section-head"><div><h2>网盘连接</h2><p>连接检查采用并发请求；单个网盘异常不会影响其他结果。</p></div><span class="dash-checked">检查时间 ${esc(lastChecked)}</span></div>
+      ${drives.length ? `<div class="dashboard-drive-grid">${quotaCards}</div>` : `<div class="empty-state"><div class="ic">☁️</div><div class="title">还没有添加网盘</div><div>先添加一个 115、WebDAV、S3 或本地存储。</div><button class="btn btn-primary" id="btn-dashboard-add">＋ 添加网盘</button></div>`}
+      <div class="dashboard-section-head dash-activity-head"><div><h2>传输概况</h2><p>当前任务的汇总信息。</p></div><button class="btn btn-tonal btn-sm" id="btn-dashboard-transfers">打开传输中心 →</button></div>
+      <div class="dash-activity-grid"><div class="dash-activity"><span>正在传输</span><strong id="dash-running-count">${Number(summary.runningTransfers) || 0}</strong></div><div class="dash-activity"><span>异常待处理</span><strong id="dash-failed-count" class="${summary.failedTransfers ? "text-danger" : ""}">${Number(summary.failedTransfers) || 0}</strong></div><div class="dash-activity"><span>累计完成</span><strong id="dash-completed-count">${Number(summary.completedTransfers) || 0}</strong></div><div class="dash-activity"><span>离线网盘</span><strong class="${summary.offlineCount ? "text-warning" : ""}">${Number(summary.offlineCount) || 0}</strong></div></div>
+    </section>`;
+    document.getElementById("btn-dashboard-refresh")?.addEventListener("click", loadDashboard);
+    document.getElementById("btn-dashboard-add")?.addEventListener("click", () => openDriveModal(null));
+    document.getElementById("btn-dashboard-transfers")?.addEventListener("click", () => { state.view = "transfers"; loadActiveView(); });
   }
 
   async function loadTransfers() {
@@ -741,49 +857,67 @@
   function renderTransfers() {
     const ws = document.getElementById("workspace");
     const list = state.transferTab === "active" ? state.transfersActive : state.transfersHistory;
+    const active = state.transfersActive.filter(t => ["queued", "running", "paused"].includes(t.status));
+    const failed = state.transfersActive.filter(t => t.status === "failed" || t.status === "canceled");
+    const completed = state.transfersHistory.length;
+    const statusLabels = { queued: "排队中", running: "传输中", paused: "已暂停", completed: "已完成", failed: "失败", canceled: "已取消" };
+    const statusIcons = { queued: "◷", running: "⇅", paused: "Ⅱ", completed: "✓", failed: "!", canceled: "×" };
     ws.innerHTML = `
-      <div class="panel-header">
-        <div>
-          <div class="panel-title">传输中心</div>
-          <div class="panel-sub">并发上限：${state.settings.maxConcurrent} 任务 · 限速：${state.settings.speedLimitKBps > 0 ? state.settings.speedLimitKBps + " KB/s" : "不限速"} · 默认下载目录：${esc(state.settings.defaultDownloadDir)}</div>
+      <div class="transfer-hero">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">传输中心</div>
+            <div class="panel-sub">统一管理上传、下载、任务状态与失败恢复</div>
+          </div>
+          <div class="transfer-hero-meta">
+            <span class="transfer-meta-chip">并发 ${Number(state.settings.maxConcurrent) || 1}</span>
+            <span class="transfer-meta-chip">限速 ${state.settings.speedLimitKBps > 0 ? fmtBytes(state.settings.speedLimitKBps * 1024) + "/s" : "不限速"}</span>
+          </div>
         </div>
-        <div style="display:flex;gap:8px;">
-          ${state.transferTab === "history" ? '<button class="btn btn-tonal btn-sm" id="btn-clear-hist">清空记录</button>' : ""}
+        <div class="transfer-stats">
+          <div class="transfer-stat"><span class="transfer-stat-icon blue">⇅</span><div><strong>${active.length}</strong><small>进行中 / 排队中</small></div></div>
+          <div class="transfer-stat"><span class="transfer-stat-icon green">✓</span><div><strong>${completed}</strong><small>已完成</small></div></div>
+          <div class="transfer-stat"><span class="transfer-stat-icon amber">!</span><div><strong>${failed.length}</strong><small>待处理异常</small></div></div>
         </div>
       </div>
-      <div class="tabs">
-        <button class="tab-btn ${state.transferTab === "active" ? "active" : ""}" data-ttab="active">传输队列 (${state.transfersActive.length})</button>
-        <button class="tab-btn ${state.transferTab === "history" ? "active" : ""}" data-ttab="history">已完成 (${state.transfersHistory.length})</button>
+      <div class="transfer-toolbar">
+        <div class="tabs">
+          <button class="tab-btn ${state.transferTab === "active" ? "active" : ""}" data-ttab="active">任务队列 <span>${state.transfersActive.length}</span></button>
+          <button class="tab-btn ${state.transferTab === "history" ? "active" : ""}" data-ttab="history">完成记录 <span>${state.transfersHistory.length}</span></button>
+        </div>
+        ${state.transferTab === "history" ? '<button class="btn btn-tonal btn-sm" id="btn-clear-hist">清空记录</button>' : '<span class="transfer-toolbar-note">任务状态每 1.5 秒自动更新</span>'}
       </div>
-      <div class="card" style="padding:0;overflow:hidden;">
-        ${list.length === 0 ? '<div class="empty-state"><div class="ic">⇅</div><div class="title">暂无传输任务</div></div>' : list.map(t => {
+      <div class="transfer-list card">
+        ${list.length === 0 ? `<div class="empty-state"><div class="ic">⇅</div><div class="title">${state.transferTab === "active" ? "暂无传输任务" : "暂无完成记录"}</div><div>上传或下载文件后，任务会显示在这里</div></div>` : list.map(t => {
           const pct = t.totalBytes > 0 ? Math.min(100, Math.round((t.doneBytes / t.totalBytes) * 100)) : (t.status === "completed" ? 100 : 0);
-          const speedTxt = t.status === "running" && t.speedBps > 0 ? `${fmtBytes(t.speedBps)}/s · ETA ${t.etaSeconds}s` : t.status;
-          return `<div class="transfer-row">
-            <div style="font-size:20px;text-align:center;">${t.direction === "upload" ? "⬆️" : "⬇️"}</div>
-            <div style="min-width:0;">
-              <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.fileName)}</div>
-              <div style="font-size:11.5px;color:var(--text-3);">${fmtBytes(t.doneBytes)} / ${fmtBytes(t.totalBytes)} · ${esc(t.remotePath)}</div>
-              <div class="progress-track"><div class="progress-bar" style="width:${pct}%"></div></div>
+          const statusText = statusLabels[t.status] || t.status;
+          const speedTxt = t.status === "running" && t.speedBps > 0 ? `${fmtBytes(t.speedBps)}/s · 剩余约 ${Math.max(1, t.etaSeconds)} 秒` : statusText;
+          const isActive = ["running", "paused", "queued"].includes(t.status);
+          return `<article class="transfer-row ${t.status === "failed" ? "is-failed" : ""}">
+            <div class="transfer-direction ${t.direction === "upload" ? "is-upload" : "is-download"}" aria-label="${t.direction === "upload" ? "上传" : "下载"}">${t.direction === "upload" ? "↑" : "↓"}</div>
+            <div class="transfer-main">
+              <div class="transfer-file-line"><strong title="${esc(t.fileName)}">${esc(t.fileName)}</strong><span class="transfer-status status-${esc(t.status)}"><i>${statusIcons[t.status] || "·"}</i>${esc(statusText)}</span></div>
+              <div class="transfer-path" title="${esc(t.remotePath)}">${esc(t.remotePath)}</div>
+              <div class="transfer-progress-line"><div class="progress-track" role="progressbar" aria-label="${esc(t.fileName)} 传输进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div class="progress-bar" style="width:${pct}%"></div></div><span>${pct}%</span></div>
+              <div class="transfer-detail">${fmtBytes(t.doneBytes)} / ${fmtBytes(t.totalBytes)}${t.status === "running" && t.speedBps > 0 ? ` · ${fmtBytes(t.speedBps)}/s` : ""}</div>
+              ${t.error ? `<div class="transfer-error">${esc(t.error)}</div>` : ""}
             </div>
-            <div style="text-align:right;">
-              <span class="status-pill ${esc(t.status)}">${esc(speedTxt)}</span>
-              ${t.error ? `<div style="font-size:11px;color:var(--danger);margin-top:3px;">${esc(t.error)}</div>` : ""}
-            </div>
-            <div style="display:flex;gap:4px;">
+            <div class="transfer-side"><span class="transfer-side-state">${esc(speedTxt)}</span><div class="transfer-actions">
               ${t.status === "running" ? `<button class="btn btn-sm btn-tonal" data-tact="pause" data-tid="${esc(t.id)}">暂停</button>` : ""}
               ${t.status === "paused" ? `<button class="btn btn-sm btn-primary" data-tact="resume" data-tid="${esc(t.id)}">继续</button>` : ""}
-              ${t.status === "failed" || t.status === "canceled" ? `<button class="btn btn-sm btn-tonal" data-tact="retry" data-tid="${esc(t.id)}">重试</button>` : ""}
-              ${t.status === "running" || t.status === "paused" || t.status === "queued" ? `<button class="btn btn-sm btn-danger" data-tact="cancel" data-tid="${esc(t.id)}">取消</button>` : ""}
-            </div>
-          </div>`;
+              ${t.status === "failed" || t.status === "canceled" ? `<button class="btn btn-sm btn-tonal" data-tact="retry" data-tid="${esc(t.id)}">重新尝试</button>` : ""}
+              ${isActive ? `<button class="btn btn-sm btn-danger" data-tact="cancel" data-tid="${esc(t.id)}">取消</button>` : ""}
+            </div></div>
+          </article>`;
         }).join("")}
       </div>
+      <div class="transfer-footnote">下载文件将先写入临时文件，传输成功后再提交到目标位置，避免未完成文件被误认为完整文件。</div>
     `;
     ws.querySelectorAll("[data-ttab]").forEach(b => b.onclick = () => { state.transferTab = b.dataset.ttab; renderTransfers(); });
     ws.querySelectorAll("[data-tact]").forEach(b => b.onclick = async () => {
-      await api(`/api/transfers/${encodeURIComponent(b.dataset.tid)}/${b.dataset.tact}`, { method: "POST" });
-      loadTransfers();
+      b.disabled = true;
+      try { await api(`/api/transfers/${encodeURIComponent(b.dataset.tid)}/${b.dataset.tact}`, { method: "POST" }); await loadTransfers(); }
+      catch (err) { toast("操作失败：" + err.message, "error"); b.disabled = false; }
     });
     const clr = document.getElementById("btn-clear-hist");
     if (clr) clr.onclick = async () => { await api("/api/transfers/history", { method: "DELETE" }); loadTransfers(); };
@@ -998,7 +1132,7 @@
       const fd = new FormData();
       Array.from(e.target.files || []).forEach(f => fd.append("files", f));
       try {
-        await api("/api/vault/upload", { method: "POST", body: fd });
+        await api("/api/vault/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 });
         toast("已加密存入保险箱", "success");
         loadVault();
       } catch (err) { toast(err.message, "error"); }
@@ -1455,7 +1589,7 @@
     fd.append("path", state.currentPath);
     Array.from(fileList).forEach(f => fd.append("files", f));
     try {
-      await api("/api/files/upload", { method: "POST", body: fd });
+      await api("/api/files/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 });
       toast(`已加入上传队列 (${fileList.length} 个文件)`, "success");
       setTimeout(() => { pollTransfers(); if (state.view === "files") loadFiles(); }, 600);
     } catch (err) { toast("上传失败: " + err.message, "error"); }

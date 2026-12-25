@@ -110,3 +110,55 @@ func TestAPIAuthRangeThumbBatchRenameAndTrash(t *testing.T) {
 		t.Fatalf("Note_001.txt missing after batch rename: %v", err)
 	}
 }
+
+func TestDashboardReturnsPartialDriveHealthAndTransferSummary(t *testing.T) {
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := "dashboard-test-token"
+	srv := NewServer(store, token)
+	defer srv.Close()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/dashboard", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard status = %d, want 200", resp.StatusCode)
+	}
+	var payload struct {
+		Drives []struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Quota  *struct {
+				Total int64 `json:"total"`
+			} `json:"quota"`
+		} `json:"drives"`
+		Summary map[string]any `json:"summary"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Drives) == 0 {
+		t.Fatal("dashboard should include the default local drive")
+	}
+	if payload.Drives[0].Status != "online" {
+		t.Fatalf("default local drive status = %q, want online", payload.Drives[0].Status)
+	}
+	if payload.Drives[0].ID == "" || payload.Drives[0].Name == "" {
+		t.Fatalf("drive identity missing: %+v", payload.Drives[0])
+	}
+	if _, ok := payload.Summary["activeTransfers"]; !ok {
+		t.Fatal("dashboard summary missing activeTransfers")
+	}
+}

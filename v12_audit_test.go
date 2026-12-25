@@ -408,7 +408,7 @@ func TestTransferRetryGuardAndDynamicSem(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			sem.Acquire()
+			sem.Acquire(context.Background())
 			defer sem.Release()
 			v := cur.Add(1)
 			for {

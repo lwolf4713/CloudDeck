@@ -1,8 +1,54 @@
-# 更新日志
+# Changelog
+
+## v1.6.0 — 2026-12-25
+
+- 新增总览仪表盘，统一展示网盘在线状态、容量信息和传输活动。
+- 网盘健康检查采用最多 4 个并发 worker，每个驱动检查设置 5 秒超时；单点故障不会阻断其他网盘结果。
+- 新增 `/api/dashboard` 受认证保护的只读汇总接口，返回在线/离线数量、任务数和实时传输速率。
+- 增加仪表盘刷新、空状态引导、传输中心跳转和窄屏布局。
+- 保持现有驱动接口、数据格式和用户配置兼容。
+
+## v1.5.0 — 2026-12-25
+
+### Transfer engine
+- Added coordinated transfer-manager shutdown; queued and running work is canceled during application exit.
+- Added context-aware concurrency-slot acquisition so shutdown cannot strand the dispatcher while waiting for capacity.
+- Completed transfers are moved to history and removed from the active queue.
+- Completed tasks can no longer be retried from the active-task API.
+- Pause state is preserved when a queued task is picked up, and rate-limit waits periodically observe pause/cancel requests.
+- Download staging files now use unique temporary names, and download-directory creation errors are returned instead of ignored.
+- Transfer actions now return actionable errors for invalid state transitions.
+
+### UI / UX
+- Redesigned the transfer center with summary metrics, clearer status chips, accessible progress semantics, compact task details, and responsive task rows.
+- Improved action feedback when pause/resume/cancel/retry requests fail.
+
+### Validation
+- Added regression tests for shutdown rejection and completed-task queue cleanup.
+- Go runtime tests require the declared Go 1.27.3 toolchain; this environment cannot download toolchains.
+
+---
+
 
 本文件记录 CloudDeck（云匣）的版本演进。GitHub 项目首页只展示当前最新版本，历史变更统一收录在这里。
 
 版本号采用两位编号（如 `v1.1`），不再追加末尾的 `.0`。
+
+## [v1.4] - 2026-12-25
+
+### 网络请求与稳定性
+- **前端 API 请求生命周期（`web/app.js`）**：默认增加 60 秒请求超时；支持调用方 `AbortSignal` 取消；在成功、失败和取消路径统一清理定时器与事件监听。
+- **错误响应解析**：兼容 JSON 与非 JSON 响应，截断异常响应正文，避免反向代理或服务异常返回 HTML 时丢失错误信息。
+- **超时提示**：将请求超时转换为可操作的中文提示，便于用户判断网络或网盘服务状态。
+
+### UI / UX
+- **响应式布局（`web/styles.css`）**：新增 1180px、760px、520px 三档适配，调整侧栏、工具栏、文件网格、统计卡片与批量操作栏。
+- **可访问性**：新增 `:focus-visible` 键盘焦点样式、禁用控件状态和 `prefers-reduced-motion` 支持。
+- **视口适配**：启用 `viewport-fit=cover` 与主题色元信息。
+
+### 兼容性原则
+- 保留 v1.3 数据结构、驱动接口、加密保险箱格式与同步策略；本次不执行破坏性数据迁移。
+- Go 后端源码未作未经验证的结构性重写；正式 Windows 发布仍需 CI 完成 Go vet、Go race tests、Windows 构建与安装包验证。
 
 ## [v1.3] - 2026-12-25
 

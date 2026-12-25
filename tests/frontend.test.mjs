@@ -23,6 +23,7 @@ test("app.js parses cleanly with zero syntax errors and uses esc() for XSS safet
 test("index.html contains token meta placeholder and all core views", () => {
   const html = fs.readFileSync("web/index.html", "utf8");
   assert.ok(html.includes("__CLOUDDECK_TOKEN__"));
+  assert.ok(html.includes('data-view="dashboard"'));
   assert.ok(html.includes('data-view="photos"'));
   assert.ok(html.includes('data-view="transfers"'));
   assert.ok(html.includes('data-view="sync"'));
@@ -37,4 +38,62 @@ test("v11.js parses cleanly with zero syntax errors and registers v1.1 views", (
   assert.ok(code.includes("window.__CD_V11"), "v11 hook must exist");
   assert.ok(code.includes("potplayer://"), "PotPlayer launcher must exist");
   assert.ok(code.includes("renderPosterWall"), "Poster Wall renderer must exist");
+});
+
+
+test("v1.6 API wrapper bounds requests and preserves caller cancellation", () => {
+  const code = fs.readFileSync("web/app.js", "utf8");
+  assert.ok(code.includes("timeoutMs = 60000"), "API requests must have a finite default timeout");
+  assert.ok(code.includes("callerSignal.addEventListener(\"abort\""), "caller abort must be forwarded");
+  assert.ok(code.includes("clearTimeout(timeoutId)"), "request timeout must always be cleaned up");
+  assert.ok(code.includes("请求超时"), "timeout errors must be actionable for users");
+});
+
+test("v1.6 UI includes narrow-window, keyboard-focus and reduced-motion support", () => {
+  const css = fs.readFileSync("web/styles.css", "utf8");
+  assert.ok(css.includes("@media (max-width: 1180px)"));
+  assert.ok(css.includes("@media (max-width: 760px)"));
+  assert.ok(css.includes("@media (max-width: 520px)"));
+  assert.ok(css.includes(":focus-visible"));
+  assert.ok(css.includes("prefers-reduced-motion: reduce"));
+});
+
+
+test("release metadata is aligned on v1.6", () => {
+  const api = fs.readFileSync("api.go", "utf8");
+  const installer = fs.readFileSync("packaging/windows/CloudDeck.iss", "utf8");
+  const readme = fs.readFileSync("README.md", "utf8");
+  assert.ok(api.includes('const AppVersion = "1.6"'));
+  assert.ok(fs.readFileSync("web/app.js", "utf8").includes('version: "1.6"'));
+  assert.ok(installer.includes('#define MyAppVersion "1.6"'));
+  assert.ok(installer.includes("VersionInfoVersion=1.6.0.0"));
+  assert.ok(readme.includes("github.com/lwolf4713/CloudDeck/releases"));
+});
+
+
+test("large file uploads use an extended request timeout", () => {
+  const code = fs.readFileSync("web/app.js", "utf8");
+  assert.ok(code.includes('api("/api/vault/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 })'));
+  assert.ok(code.includes('api("/api/files/upload", { method: "POST", body: fd, timeoutMs: 15 * 60 * 1000 })'));
+});
+
+
+test("v1.6 transfer center has summary metrics and accessible progress", () => {
+  const code = fs.readFileSync("web/app.js", "utf8");
+  assert.ok(code.includes("transfer-stats"));
+  assert.ok(code.includes('role="progressbar"'));
+  assert.ok(code.includes("待处理异常"));
+});
+
+
+test("v1.6 dashboard view includes drive health, quota and transfer metrics", () => {
+  const code = fs.readFileSync("web/app.js", "utf8");
+  const css = fs.readFileSync("web/styles.css", "utf8");
+  assert.ok(code.includes('api("/api/dashboard"'));
+  assert.ok(code.includes("function renderDashboard()"));
+  assert.ok(code.includes("连接异常"));
+  assert.ok(code.includes("当前上传速度"));
+  assert.ok(code.includes("updateDashboardTransferStats"));
+  assert.ok(css.includes(".dashboard-drive-grid"));
+  assert.ok(css.includes(".dash-health.offline"));
 });

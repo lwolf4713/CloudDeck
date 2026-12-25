@@ -34,11 +34,18 @@ type TransferRecord struct {
 }
 
 type activeTransfer struct {
-	rec     TransferRecord
-	cancel  context.CancelFunc
-	paused  atomic.Bool
-	resumeC chan struct{}
-	mu      sync.Mutex
+	rec        TransferRecord
+	cancel     context.CancelFunc
+	paused     atomic.Bool
+	resumeC    chan struct{}
+	mu         sync.Mutex
+	generation uint64
+	running    bool
+}
+
+type transferQueueItem struct {
+	task       *activeTransfer
+	generation uint64
 }
 
 // dynamicSem provides a race-free, dynamically resizable concurrency limiter.
@@ -68,13 +75,26 @@ func (d *dynamicSem) SetLimit(limit int) {
 	d.mu.Unlock()
 }
 
-func (d *dynamicSem) Acquire() {
+func (d *dynamicSem) Acquire(ctx context.Context) bool {
+	stop := context.AfterFunc(ctx, func() {
+		d.mu.Lock()
+		d.cond.Broadcast()
+		d.mu.Unlock()
+	})
+	defer stop()
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	for d.inUse >= d.limit {
+		if ctx.Err() != nil {
+			return false
+		}
 		d.cond.Wait()
 	}
+	if ctx.Err() != nil {
+		return false
+	}
 	d.inUse++
-	d.mu.Unlock()
+	return true
 }
 
 func (d *dynamicSem) Release() {
@@ -156,9 +176,14 @@ type TransferManager struct {
 	getDriver func(driveID string) (drivers.Driver, error)
 	mu        sync.Mutex
 	tasks     map[string]*activeTransfer
-	queue     chan *activeTransfer
+	queue     chan transferQueueItem
 	limiter   *tokenBucket
 	sem       *dynamicSem
+	ctx       context.Context
+	cancel    context.CancelFunc
+	closed    bool
+	wg        sync.WaitGroup
+	closeOnce sync.Once
 }
 
 func NewTransferManager(store *Store, getDriver func(string) (drivers.Driver, error)) *TransferManager {
@@ -167,14 +192,18 @@ func NewTransferManager(store *Store, getDriver func(string) (drivers.Driver, er
 	if mc < 1 {
 		mc = 3
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	tm := &TransferManager{
 		store:     store,
 		getDriver: getDriver,
 		tasks:     map[string]*activeTransfer{},
-		queue:     make(chan *activeTransfer, 256),
+		queue:     make(chan transferQueueItem, 256),
 		limiter:   newTokenBucket(st.SpeedLimitKBps),
 		sem:       newDynamicSem(mc),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
+	tm.wg.Add(1)
 	go tm.dispatchLoop()
 	return tm
 }
@@ -191,12 +220,63 @@ func (tm *TransferManager) UpdateLimits(maxConc, speedLimitKBps int) {
 }
 
 func (tm *TransferManager) dispatchLoop() {
-	for task := range tm.queue {
-		tm.sem.Acquire()
-		go func(t *activeTransfer) {
-			defer tm.sem.Release()
-			tm.execute(t)
-		}(task)
+	defer tm.wg.Done()
+	for {
+		select {
+		case <-tm.ctx.Done():
+			return
+		case item := <-tm.queue:
+			if item.task == nil || !tm.sem.Acquire(tm.ctx) {
+				return
+			}
+			tm.wg.Add(1)
+			go func(q transferQueueItem) {
+				defer tm.wg.Done()
+				defer tm.sem.Release()
+				tm.execute(q.task, q.generation)
+			}(item)
+		}
+	}
+}
+
+// Close stops accepting work, cancels queued/running tasks and waits for workers.
+func (tm *TransferManager) Close() {
+	tm.closeOnce.Do(func() {
+		tm.mu.Lock()
+		tm.closed = true
+		for _, task := range tm.tasks {
+			task.paused.Store(false)
+			task.mu.Lock()
+			if task.cancel != nil {
+				task.cancel()
+			}
+			task.rec.Status = "canceled"
+			task.generation++
+			task.mu.Unlock()
+		}
+		tm.mu.Unlock()
+		tm.cancel()
+		tm.wg.Wait()
+	})
+}
+
+func (tm *TransferManager) enqueue(t *activeTransfer) (TransferRecord, error) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.closed {
+		return TransferRecord{}, errors.New("transfer manager is closed")
+	}
+	t.mu.Lock()
+	t.generation++
+	item := transferQueueItem{task: t, generation: t.generation}
+	record := t.rec
+	t.mu.Unlock()
+	select {
+	case tm.queue <- item:
+		tm.tasks[record.ID] = t
+		return record, nil
+	default:
+		return TransferRecord{}, errors.New("transfer queue is full")
 	}
 }
 
@@ -212,8 +292,14 @@ func (tm *TransferManager) EnqueueDownload(driveID, remotePath, localDir string)
 	if localDir == "" {
 		localDir = tm.store.GetSettings().DefaultDownloadDir
 	}
-	_ = os.MkdirAll(localDir, 0o755)
-	localPath := filepath.Join(localDir, filepath.Base(stat.Name))
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		return TransferRecord{}, fmt.Errorf("create download directory: %w", err)
+	}
+	fileName := filepath.Base(stat.Name)
+	if fileName == "." || fileName == string(filepath.Separator) || fileName == "" {
+		fileName = filepath.Base(remotePath)
+	}
+	localPath := filepath.Join(localDir, fileName)
 	id, err := randomHexStrict(6)
 	if err != nil {
 		return TransferRecord{}, err
@@ -232,18 +318,7 @@ func (tm *TransferManager) EnqueueDownload(driveID, remotePath, localDir string)
 		},
 		resumeC: make(chan struct{}, 1),
 	}
-	tm.mu.Lock()
-	tm.tasks[t.rec.ID] = t
-	tm.mu.Unlock()
-	select {
-	case tm.queue <- t:
-		return t.rec, nil
-	default:
-		tm.mu.Lock()
-		delete(tm.tasks, t.rec.ID)
-		tm.mu.Unlock()
-		return TransferRecord{}, errors.New("transfer queue is full")
-	}
+	return tm.enqueue(t)
 }
 
 func (tm *TransferManager) EnqueueUpload(driveID, remotePath, tempLocalPath string, totalBytes int64) (TransferRecord, error) {
@@ -265,30 +340,22 @@ func (tm *TransferManager) EnqueueUpload(driveID, remotePath, tempLocalPath stri
 		},
 		resumeC: make(chan struct{}, 1),
 	}
-	tm.mu.Lock()
-	tm.tasks[t.rec.ID] = t
-	tm.mu.Unlock()
-	select {
-	case tm.queue <- t:
-		return t.rec, nil
-	default:
-		tm.mu.Lock()
-		delete(tm.tasks, t.rec.ID)
-		tm.mu.Unlock()
-		return TransferRecord{}, errors.New("transfer queue is full")
-	}
+	return tm.enqueue(t)
 }
 
-func (tm *TransferManager) execute(t *activeTransfer) {
-	ctx, cancel := context.WithCancel(context.Background())
+func (tm *TransferManager) execute(t *activeTransfer, generation uint64) {
+	ctx, cancel := context.WithCancel(tm.ctx)
 	t.mu.Lock()
-	if t.rec.Status == "canceled" {
+	if t.generation != generation || (t.rec.Status != "queued" && t.rec.Status != "paused") || t.running {
 		t.mu.Unlock()
 		cancel()
 		return
 	}
+	t.running = true
 	t.cancel = cancel
-	t.rec.Status = "running"
+	if t.rec.Status != "paused" {
+		t.rec.Status = "running"
+	}
 	t.rec.Error = ""
 	dir := t.rec.Direction
 	driveID := t.rec.DriveID
@@ -296,6 +363,12 @@ func (tm *TransferManager) execute(t *activeTransfer) {
 	localPath := t.rec.LocalPath
 	t.mu.Unlock()
 	defer cancel()
+	defer func() {
+		t.mu.Lock()
+		t.running = false
+		t.cancel = nil
+		t.mu.Unlock()
+	}()
 
 	drv, err := tm.getDriver(driveID)
 	if err == nil {
@@ -322,7 +395,13 @@ func (tm *TransferManager) execute(t *activeTransfer) {
 		t.rec.SpeedBps = 0
 		t.rec.ETASeconds = 0
 		t.rec.CompletedAt = time.Now().UTC()
-		tm.store.AddTransferHistory(t.rec)
+		record := t.rec
+		t.mu.Unlock()
+		tm.store.AddTransferHistory(record)
+		tm.mu.Lock()
+		delete(tm.tasks, record.ID)
+		tm.mu.Unlock()
+		return
 	}
 	t.mu.Unlock()
 }
@@ -334,6 +413,33 @@ type progressReader struct {
 	limiter *tokenBucket
 	started time.Time
 	done    int64
+}
+
+func (pr *progressReader) waitForRate(n int64) error {
+	for {
+		for pr.task.paused.Load() {
+			select {
+			case <-pr.ctx.Done():
+				return pr.ctx.Err()
+			case <-pr.task.resumeC:
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if err := pr.ctx.Err(); err != nil {
+			return err
+		}
+		// Bound each wait so a pause request is observed promptly even under low bandwidth limits.
+		waitCtx, cancel := context.WithTimeout(pr.ctx, 100*time.Millisecond)
+		err := pr.limiter.Wait(waitCtx, int(n))
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) && pr.ctx.Err() == nil {
+			continue
+		}
+		return err
+	}
 }
 
 func (pr *progressReader) Read(p []byte) (int, error) {
@@ -353,7 +459,7 @@ func (pr *progressReader) Read(p []byte) (int, error) {
 	}
 	n, err := pr.r.Read(p)
 	if n > 0 {
-		if werr := pr.limiter.Wait(pr.ctx, n); werr != nil {
+		if werr := pr.waitForRate(int64(n)); werr != nil {
 			return n, werr
 		}
 		pr.done += int64(n)
@@ -389,11 +495,11 @@ func (tm *TransferManager) runDownload(ctx context.Context, t *activeTransfer, d
 	if err := os.MkdirAll(filepath.Dir(localPath), 0o755); err != nil {
 		return err
 	}
-	tmp := localPath + ".part"
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(filepath.Dir(localPath), ".clouddeck-download-*.part")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
 	cleanup := true
 	defer func() {
 		if cleanup {
@@ -408,6 +514,11 @@ func (tm *TransferManager) runDownload(ctx context.Context, t *activeTransfer, d
 	}
 	if closeErr != nil {
 		return closeErr
+	}
+	if _, err := os.Lstat(localPath); err == nil {
+		return fmt.Errorf("download target already exists: %s", localPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	if err := os.Rename(tmp, localPath); err != nil {
 		return err
@@ -440,12 +551,15 @@ func (tm *TransferManager) Pause(id string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
-	t.paused.Store(true)
 	t.mu.Lock()
-	if t.rec.Status == "running" {
-		t.rec.Status = "paused"
-		t.rec.SpeedBps = 0
+	if t.rec.Status != "running" && t.rec.Status != "queued" {
+		status := t.rec.Status
+		t.mu.Unlock()
+		return fmt.Errorf("task cannot be paused in status: %s", status)
 	}
+	t.paused.Store(true)
+	t.rec.Status = "paused"
+	t.rec.SpeedBps = 0
 	t.mu.Unlock()
 	return nil
 }
@@ -457,10 +571,17 @@ func (tm *TransferManager) Resume(id string) error {
 	if !ok {
 		return os.ErrNotExist
 	}
-	t.paused.Store(false)
 	t.mu.Lock()
-	if t.rec.Status == "paused" {
+	if t.rec.Status != "paused" {
+		status := t.rec.Status
+		t.mu.Unlock()
+		return fmt.Errorf("task cannot be resumed in status: %s", status)
+	}
+	t.paused.Store(false)
+	if t.running {
 		t.rec.Status = "running"
+	} else {
+		t.rec.Status = "queued"
 	}
 	t.mu.Unlock()
 	select {
@@ -479,6 +600,7 @@ func (tm *TransferManager) Cancel(id string) error {
 	}
 	t.mu.Lock()
 	t.rec.Status = "canceled"
+	t.generation++
 	cancel := t.cancel
 	t.mu.Unlock()
 	t.paused.Store(false)
@@ -490,31 +612,37 @@ func (tm *TransferManager) Cancel(id string) error {
 
 func (tm *TransferManager) Retry(id string) error {
 	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.closed {
+		return errors.New("transfer manager is closed")
+	}
 	t, ok := tm.tasks[id]
-	tm.mu.Unlock()
 	if !ok {
 		return os.ErrNotExist
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	prevStatus := t.rec.Status
-	switch prevStatus {
-	case "failed", "canceled", "completed":
-		t.rec.Status = "queued"
-		t.rec.DoneBytes = 0
-		t.rec.Error = ""
-	default:
-		t.mu.Unlock()
+	if t.running {
+		return errors.New("task is still stopping; retry after cancellation completes")
+	}
+	if prevStatus != "failed" && prevStatus != "canceled" {
 		return fmt.Errorf("task cannot be retried in status: %s", prevStatus)
 	}
-	t.mu.Unlock()
+	t.rec.Status = "queued"
+	t.rec.DoneBytes = 0
+	t.rec.SpeedBps = 0
+	t.rec.ETASeconds = 0
+	t.rec.Error = ""
 	t.paused.Store(false)
+	t.generation++
+	item := transferQueueItem{task: t, generation: t.generation}
 	select {
-	case tm.queue <- t:
+	case tm.queue <- item:
 		return nil
 	default:
-		t.mu.Lock()
 		t.rec.Status = prevStatus
-		t.mu.Unlock()
+		t.generation++ // invalidate the item if a future queue implementation ever observes it
 		return errors.New("transfer queue is full")
 	}
 }

@@ -27,7 +27,7 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-const AppVersion = "1.3"
+const AppVersion = "1.6"
 
 type EnrichedFileEntry struct {
 	drivers.FileEntry
@@ -131,6 +131,9 @@ func (s *Server) resolveDefaultDriveID(driveID string) (string, error) {
 }
 
 func (s *Server) Close() {
+	if s.transfers != nil {
+		s.transfers.Close()
+	}
 	if s.syncEng != nil {
 		s.syncEng.Stop()
 	}
@@ -213,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	api("/api/bootstrap", requireMethod(http.MethodGet, s.handleBootstrap))
+	api("/api/dashboard", requireMethod(http.MethodGet, s.handleDashboard))
 	api("/api/drives", s.handleDrives)
 	api("/api/drives/test", requireMethod(http.MethodPost, s.handleDriveTest))
 	api("/api/drives/", s.handleDriveItem)
@@ -428,6 +432,118 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"tags":     s.store.ListTags(),
 		"vault":    s.vault.Status(),
 	})
+}
+
+type dashboardDrive struct {
+	ID        string             `json:"id"`
+	Name      string             `json:"name"`
+	Type      string             `json:"type"`
+	Status    string             `json:"status"`
+	Quota     *drivers.QuotaInfo `json:"quota,omitempty"`
+	Error     string             `json:"error,omitempty"`
+	CheckedAt time.Time          `json:"checkedAt"`
+}
+
+// handleDashboard checks configured drives concurrently with bounded workers and
+// per-drive deadlines. It deliberately returns partial results when one provider
+// is unavailable so a slow/offline drive cannot hide the health of the others.
+func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	drives := s.store.ListDrives(true)
+	results := make([]dashboardDrive, len(drives))
+	jobs := make(chan int)
+	workers := len(drives)
+	if workers > 4 {
+		workers = 4
+	}
+	var wg sync.WaitGroup
+	for n := 0; n < workers; n++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				d := drives[idx]
+				item := dashboardDrive{ID: d.ID, Name: d.Name, Type: d.Type, Status: "offline", CheckedAt: time.Now().UTC()}
+				drv, err := s.getDriver(d.ID)
+				if err == nil {
+					ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+					// Open115 Test() itself calls Quota(); reuse that result to avoid
+					// making two authenticated provider requests per dashboard refresh.
+					if drv.Type() == "open115" {
+						if q, qerr := drv.Quota(ctx); qerr == nil {
+							item.Quota = &q
+						} else {
+							err = qerr
+						}
+					} else {
+						err = drv.Test(ctx)
+						if err == nil {
+							if q, qerr := drv.Quota(ctx); qerr == nil {
+								item.Quota = &q
+							} else if !errors.Is(qerr, drivers.ErrUnsupported) {
+								item.Error = "连接正常；容量信息暂不可用：" + qerr.Error()
+							}
+						}
+					}
+					cancel()
+				}
+				if err == nil {
+					item.Status = "online"
+				} else {
+					item.Error = err.Error()
+				}
+				results[idx] = item
+			}
+		}()
+	}
+sendJobs:
+	for i := range drives {
+		select {
+		case jobs <- i:
+		case <-r.Context().Done():
+			break sendJobs
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	active, history := s.transfers.List()
+	var activeCount, runningCount, failedCount int
+	var uploadBps, downloadBps int64
+	for _, t := range active {
+		switch t.Status {
+		case "queued", "running", "paused":
+			activeCount++
+			if t.Status == "running" {
+				runningCount++
+				if t.Direction == "upload" {
+					uploadBps += t.SpeedBps
+				} else {
+					downloadBps += t.SpeedBps
+				}
+			}
+		case "failed", "canceled":
+			failedCount++
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"drives": results,
+		"summary": map[string]any{
+			"driveCount": len(results), "onlineCount": countDashboardStatus(results, "online"),
+			"offlineCount": countDashboardStatus(results, "offline"), "activeTransfers": activeCount,
+			"runningTransfers": runningCount, "failedTransfers": failedCount,
+			"completedTransfers": len(history), "uploadBps": uploadBps, "downloadBps": downloadBps,
+		},
+		"checkedAt": time.Now().UTC(),
+	})
+}
+
+func countDashboardStatus(items []dashboardDrive, status string) int {
+	count := 0
+	for _, item := range items {
+		if item.Status == status {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
@@ -1343,7 +1459,13 @@ func (s *Server) handleTransferAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		status := http.StatusConflict
+		if errors.Is(err, os.ErrNotExist) {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "queue is full") || strings.Contains(err.Error(), "manager is closed") {
+			status = http.StatusServiceUnavailable
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

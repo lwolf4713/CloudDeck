@@ -6,7 +6,7 @@
 
 **全能网盘桌面客户端 · 115 开放 API / WebDAV / OpenList / S3 / 本地**
 
-![Version](https://img.shields.io/badge/version-v1.3-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.6-2563EB?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2064--bit-0F766E?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6D56A6?style=flat-square)
 ![Language](https://img.shields.io/badge/UI-简体中文-C8760C?style=flat-square)
@@ -15,7 +15,22 @@
 
 ---
 
-## 核心特性（v1.3）
+## v1.6 更新重点
+
+- 新增存储总览仪表盘：并发检查网盘在线状态，汇总容量、活动传输、上传/下载速度与异常任务。
+- 单个网盘离线或响应超时仅显示该网盘异常，不阻塞其他网盘状态；S3 等不提供容量接口的存储会明确显示容量不可用。
+- 增加仪表盘刷新、无网盘引导和传输中心快捷入口。
+
+- 传输管理器支持应用退出时统一取消任务，避免后台传输 goroutine 遗留。
+- 修复已完成任务仍留在活动队列、取消后快速重试造成旧队列项重复执行等生命周期问题。
+- 限速等待阶段可及时响应暂停与取消；下载采用唯一临时文件，并拒绝覆盖已有本地文件。
+- 传输中心升级为统计卡片、清晰状态、可访问进度条和窄屏适配布局。
+- 保留 API 请求默认 60 秒超时、调用方取消透传和超时清理。
+- 非 JSON 错误响应也会转换为可读错误信息，减少服务端代理错误时的空白报错。
+- 主界面补充 1180px / 760px / 520px 响应式布局、键盘焦点可见样式与减少动态效果支持。
+- 保留原有网盘驱动、数据格式、加密保险箱和同步语义；本版本不主动迁移或重写用户数据。
+
+## 核心特性（v1.6）
 
 | 模块 | 能力说明 |
 | --- | --- |
@@ -51,7 +66,7 @@
 
 ## 下载与快速开始
 
-前往 [**GitHub Releases (v1.3)**](https://github.com/lwolf4713/CloudDeck/releases/tag/v1.3) 下载 Windows 版本（附带 `SHA256SUMS.txt`）：
+前往 [**GitHub Releases**](https://github.com/lwolf4713/CloudDeck/releases) 查看已正式发布的 Windows 版本（附带 `SHA256SUMS.txt`）：
 
 | 形式 | 文件 | 说明 |
 | --- | --- | --- |
@@ -119,7 +134,9 @@ Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（
 
 ---
 
-## 当前支持范围说明
+## v1.6 更新说明与支持范围
+
+> 当前 v1.6 源码已更新；Windows 可执行文件和安装包仍需在具备 Go 1.27.3 与 Inno Setup 6 的 Windows 构建环境中生成并验证。
 
 - **暂不支持**：115 云端离线下载、磁力链接 / BT 种子下载，以及在线字幕 / 影视信息自动刮削（海报墙与字幕基于本地/网盘同目录封面、`.nfo` 与字幕文件）。
 - **115 开放平台上传限制**：当前 115 开放平台直连驱动暂不支持向 115 上传文件或远程抓取到 115（官方 OSS 分片上传需要额外申请开发者 `upload_token` 权限）；如需上传，可通过 **OpenList WebDAV** 挂载或使用 115 官方客户端。
@@ -141,4 +158,4 @@ Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（
 
 ---
 
-> 仅展示当前最新版本 **v1.3**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。
+> 仅展示当前最新版本 **v1.6**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。
