@@ -4,10 +4,12 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,12 +19,14 @@ import (
 )
 
 var (
-	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	procCreateMutexW = kernel32.NewProc("CreateMutexW")
-	user32           = windows.NewLazySystemDLL("user32.dll")
-	procMessageBoxW  = user32.NewProc("MessageBoxW")
-	shell32          = windows.NewLazySystemDLL("shell32.dll")
-	procShellExecW   = shell32.NewProc("ShellExecuteW")
+	kernel32            = windows.NewLazySystemDLL("kernel32.dll")
+	procCreateMutexW    = kernel32.NewProc("CreateMutexW")
+	procCloseHandle     = kernel32.NewProc("CloseHandle")
+	user32              = windows.NewLazySystemDLL("user32.dll")
+	procMessageBoxW     = user32.NewProc("MessageBoxW")
+	shell32             = windows.NewLazySystemDLL("shell32.dll")
+	procShellExecW      = shell32.NewProc("ShellExecuteW")
+	singleInstanceMutex uintptr
 )
 
 const (
@@ -31,17 +35,56 @@ const (
 	mainWindowTitle    = "CloudDeck · 云匣 — 全能网盘桌面端"
 )
 
+func perUserTempDir(sub string) string {
+	user := os.Getenv("USERNAME")
+	if user == "" {
+		user = "user"
+	}
+	safeUser := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, user)
+	dir := filepath.Join(os.TempDir(), "CloudDeck-"+safeUser, sub)
+	_ = os.MkdirAll(dir, 0o700)
+	return dir
+}
+
+func redactURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted"
+	}
+	return u.String()
+}
+
+func isSafeLocalHTTPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	return isAllowedLocalHost(u.Host)
+}
+
 func startupLogPath() string {
 	if v := os.Getenv("LOCALAPPDATA"); v != "" {
 		return filepath.Join(v, "CloudDeck", "startup.log")
 	}
-	return filepath.Join(os.TempDir(), "CloudDeck-startup.log")
+	return filepath.Join(perUserTempDir("logs"), "startup.log")
 }
 
 func startupLog(msg string) {
 	p := startupLogPath()
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
@@ -61,14 +104,20 @@ func showFatal(msg string) {
 }
 
 func acquireSingleInstance() bool {
-	name, _ := windows.UTF16PtrFromString("Local\\CloudDeck_Desktop_SingleInstance_v11")
-	h, _, err := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(name)))
-	if h == 0 {
-		return true
-	}
-	if errno, ok := err.(syscall.Errno); ok && errno == errorAlreadyExists {
+	name, err := windows.UTF16PtrFromString("Local\\CloudDeck_Desktop_SingleInstance_v12")
+	if err != nil {
 		return false
 	}
+	h, _, callErr := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(name)))
+	if h == 0 {
+		// Fail-Closed: do not silently allow duplicate instances on mutex failure
+		return false
+	}
+	if errno, ok := callErr.(syscall.Errno); ok && errno == errorAlreadyExists {
+		_, _, _ = procCloseHandle.Call(h)
+		return false
+	}
+	singleInstanceMutex = h
 	return true
 }
 
@@ -93,7 +142,7 @@ func focusExistingInstance() bool {
 }
 
 func dirWritable(dir string) bool {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false
 	}
 	f, err := os.CreateTemp(dir, ".probe_*")
@@ -115,17 +164,17 @@ func webviewDataDir(store *Store) string {
 		candidates = append(candidates, filepath.Join(v, "CloudDeck", "WebView2"))
 	}
 	candidates = append(candidates, filepath.Join(store.DataDir(), "WebView2"))
-	candidates = append(candidates, filepath.Join(os.TempDir(), "CloudDeck-WebView2"))
+	candidates = append(candidates, perUserTempDir("WebView2"))
 	for _, c := range candidates {
 		if dirWritable(c) {
 			return c
 		}
 		startupLog("WebView2 data dir not writable: " + c)
 	}
-	return filepath.Join(os.TempDir(), "CloudDeck-WebView2")
+	return perUserTempDir("WebView2")
 }
 
-func tryWebView(url string, dataDir string) (opened bool) {
+func tryWebView(targetURL string, dataDir string) (opened bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			startupLog(fmt.Sprintf("WebView2 panic: %v", r))
@@ -152,7 +201,7 @@ func tryWebView(url string, dataDir string) (opened bool) {
 	defer w.Destroy()
 	w.SetSize(1320, 840, webview2.HintNone)
 	w.SetSize(960, 640, webview2.HintMin)
-	w.Navigate(url)
+	w.Navigate(targetURL)
 	startupLog("WebView2 window opened successfully")
 	w.Run()
 	startupLog("WebView2 window closed cleanly")
@@ -193,12 +242,16 @@ func browserAppCandidates() []struct {
 	return out
 }
 
-func runDesktopUI(url string, store *Store) {
+func runDesktopUI(targetURL string, store *Store) {
+	if !isSafeLocalHTTPURL(targetURL) {
+		showFatal("拒绝打开非本地 HTTP 地址：" + redactURLForLog(targetURL))
+		return
+	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
 	// Level 1: Native WebView2 window
-	if tryWebView(url, webviewDataDir(store)) {
+	if tryWebView(targetURL, webviewDataDir(store)) {
 		return
 	}
 
@@ -208,7 +261,7 @@ func runDesktopUI(url string, store *Store) {
 	for _, b := range browserAppCandidates() {
 		startupLog("trying fallback " + b.name + ": " + b.path)
 		cmd := exec.Command(b.path,
-			"--app="+url,
+			"--app="+targetURL,
 			"--user-data-dir="+profile,
 			"--no-first-run",
 			"--no-default-browser-check",
@@ -226,13 +279,13 @@ func runDesktopUI(url string, store *Store) {
 		}
 	}
 
-	// Level 4: System default browser via ShellExecuteW
-	startupLog("opening system default browser via ShellExecuteW: " + url)
+	// Level 4: System default browser via ShellExecuteW (scheme & localhost verified above)
+	startupLog("opening system default browser via ShellExecuteW: " + redactURLForLog(targetURL))
 	verb, _ := windows.UTF16PtrFromString("open")
-	target, _ := windows.UTF16PtrFromString(url)
+	target, _ := windows.UTF16PtrFromString(targetURL)
 	r, _, _ := procShellExecW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(target)), 0, 0, 1)
 	if r <= 32 {
-		showFatal(fmt.Sprintf("无法自动打开窗口 (ShellExecute=%d)。\n请手动在浏览器中打开：%s", r, url))
+		showFatal(fmt.Sprintf("无法自动打开窗口 (ShellExecute=%d)。\n请手动在浏览器中打开：%s", r, redactURLForLog(targetURL)))
 		return
 	}
 	// Keep local server alive for up to 12 hours while user interacts in default browser

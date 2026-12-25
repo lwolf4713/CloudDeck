@@ -1,8 +1,8 @@
-; CloudDeck (云匣) v1.1 Inno Setup 6 Installer Script
+; CloudDeck (云匣) v1.2 Inno Setup 6 Installer Script
 ; Supports custom install dir, default desktop shortcut, auto-close overwrite upgrade, and clean uninstall.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1"
+  #define MyAppVersion "1.2"
 #endif
 
 #define MyAppName "CloudDeck 云匣"
@@ -27,8 +27,8 @@ UsePreviousAppDir=yes
 UsePreviousTasks=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\winres\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 UninstallDisplayName={#MyAppName}
@@ -39,8 +39,8 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
-VersionInfoVersion=1.1.0.0
-VersionInfoProductVersion=1.1
+VersionInfoVersion=1.2.0.0
+VersionInfoProductVersion=1.2
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "ChineseSimplified.isl"

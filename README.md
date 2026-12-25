@@ -6,7 +6,7 @@
 
 **全能网盘桌面客户端 · 115 开放 API / WebDAV / OpenList / S3 / 本地**
 
-![Version](https://img.shields.io/badge/version-v1.1-2563EB?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.2-2563EB?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-Windows%2064--bit-0F766E?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-6D56A6?style=flat-square)
 ![Language](https://img.shields.io/badge/UI-简体中文-C8760C?style=flat-square)
@@ -15,18 +15,18 @@
 
 ---
 
-## 核心特性（v1.1）
+## 核心特性（v1.2）
 
 | 模块 | 能力说明 |
 | --- | --- |
-| **多网盘接入** | 接入 115 官方开放平台（OAuth2）、WebDAV（OpenList / Alist / 群晖 / 绿联等 NAS）、S3 兼容对象存储（Cloudflare R2 / MinIO 等）以及本地磁盘，在同一窗口里切换与浏览。 |
+| **多网盘接入** | 接入 115 官方开放平台（OAuth2，支持列表/搜索/回收站全量分页与 SHA-1 哈希直用）、WebDAV（OpenList / Alist / 群晖 / 绿联等 NAS）、S3 兼容对象存储（Cloudflare R2 / MinIO 等）以及本地磁盘，在同一窗口里切换与浏览。 |
 | **文件管理** | 网格 / 列表 / 紧凑视图，前进、后退、上级目录，搜索、排序、新建文件夹、上传与拖拽上传；左侧提供可展开的目录树。 |
 | **云相册与预览** | 图片按时间线浏览；支持图片、视频、音频、PDF、Markdown、代码与 `.nfo` 预览。选中文件按 **Space** 快看，`←` / `→` 切换。 |
 | **影视海报墙** | 自动识别片名、年份、`S01E01` 集数，以及 `4K` / `1080P` / `HDR` / `DV` / `HEVC` / `REMUX` / 蓝光 / 中字等画质徽标；读取同目录海报和 `.nfo` 的评分、简介。 |
-| **外部播放器** | 一键调用 PotPlayer、MPV、VLC、IINA、nPlayer，支持复制直链与导出 `.m3u` 播放列表；播放时可挂载同目录字幕并微调时间轴。 |
+| **外部播放器与字幕** | 一键调用 PotPlayer、MPV、VLC、IINA、nPlayer，支持复制直链与导出 `.m3u` 播放列表（独立短效只读流令牌，不暴露主鉴权令牌）；同目录 `.srt` / `.ass` / `.vtt` 字幕自动识别 **GBK / GB18030 / Big5 / UTF-16** 转 UTF-8 并微调时间轴。 |
 | **查重与空间分析** | 按「大小 + SHA-256」或「文件名 + 大小」查找重复文件，智能勾选后移入回收站；空间分析展示分类占比、大文件夹与大文件。 |
 | **整理与批量重命名** | 空文件夹清理、子目录扁平化（先预演再执行）；正则捕获组、剧集模板、清理广告标签与实时重命名预览。 |
-| **传输、同步与保险箱** | 传输中心管理上传下载队列；文件夹同步；本地加密保险箱（AES-256-GCM）；回收站可恢复或彻底删除。 |
+| **传输、同步与保险箱** | 传输中心支持动态并发与限速；文件夹同步（mirror 模式遇扫描错误自动中止删除防误删）；本地加密保险箱（AES-256-GCM + AAD + PBKDF2 60万次 + Windows DPAPI 主密钥保护）；回收站可恢复或彻底删除。 |
 | **效率入口** | `Ctrl+K` 打开命令面板；顶栏「抓取」可将公网 HTTP/HTTPS 直链下载到当前目录；可导出 `.m3u`、Markdown、CSV 或纯文本清单。 |
 | **Windows 启动可靠性** | WebView2 不可用时依次回退到 Edge / Chrome 独立窗口或默认浏览器；数据目录遇权限拒绝时自动改用可写位置；诊断日志位于 `%LOCALAPPDATA%\CloudDeck\startup.log`。 |
 
@@ -51,7 +51,7 @@
 
 ## 下载与快速开始
 
-前往 [**GitHub Releases (v1.1)**](https://github.com/lwolf4713/CloudDeck/releases/tag/v1.1) 下载 Windows 版本（附带 `SHA256SUMS.txt`）：
+前往 [**GitHub Releases (v1.2)**](https://github.com/lwolf4713/CloudDeck/releases/tag/v1.2) 下载 Windows 版本（附带 `SHA256SUMS.txt`）：
 
 | 形式 | 文件 | 说明 |
 | --- | --- | --- |
@@ -119,6 +119,13 @@ Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（
 
 ---
 
+## 当前支持范围说明
+
+- **暂不支持**：115 云端离线下载、磁力链接 / BT 种子下载，以及在线字幕 / 影视信息自动刮削（海报墙与字幕基于本地/网盘同目录封面、`.nfo` 与字幕文件）。
+- **115 开放平台上传限制**：当前 115 开放平台直连驱动暂不支持向 115 上传文件或远程抓取到 115（官方 OSS 分片上传需要额外申请开发者 `upload_token` 权限）；如需上传，可通过 **OpenList WebDAV** 挂载或使用 115 官方客户端。
+
+---
+
 ## 隐私说明
 
 - 网盘账号、令牌与配置保存在本机数据目录，不会上传到 CloudDeck 自己的服务器。本项目不包含广告或统计埋点。
@@ -134,4 +141,4 @@ Windows 安装包使用 Inno Setup 6 编译 `packaging/windows/CloudDeck.iss`（
 
 ---
 
-> 仅展示当前最新版本 **v1.1**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。
+> 仅展示当前最新版本 **v1.2**；完整历史版本演进与详细变更记录请参阅 [**CHANGELOG.md**](CHANGELOG.md)。

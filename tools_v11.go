@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -16,7 +19,16 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
+	xunicode "golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 
 	"clouddeck/drivers"
 )
@@ -36,10 +48,12 @@ type MediaMeta struct {
 }
 
 var (
-	reYear      = regexp.MustCompile(`(?:^|[.\s_\-\(\[])((?:19|20)\d{2})(?:$|[.\s_\-\)\]])`)
-	reEpisode   = regexp.MustCompile(`(?i)\b(S\d{1,2}E\d{1,3}|EP?\d{1,3})\b`)
-	reBracketed = regexp.MustCompile(`(\[[^\]]*\]|【[^】]*】|\([^\)]*\))`)
-	reQuality   = []struct {
+	reYear          = regexp.MustCompile(`(?:^|[.\s_\-\(\[])((?:19|20)\d{2})(?:$|[.\s_\-\)\]])`)
+	reEpisode       = regexp.MustCompile(`(?i)\b(S\d{1,2}E\d{1,3}|EP?\d{1,3})\b`)
+	reBracketed     = regexp.MustCompile(`(\[[^\]]*\]|【[^】]*】|\([^\)]*\))`)
+	rePureYearParen = regexp.MustCompile(`^\(\s*(?:19|20)\d{2}\s*\)$`)
+	reEditionParen  = regexp.MustCompile(`(?i)^\([^\)]*(director'?s?\s*cut|remastered|uncut|extended|imax|unrated|theatrical|final\s*cut|special\s*edition|criterion|4k|2160p|1080p|hdr|dolby)[^\)]*\)$`)
+	reQuality       = []struct {
 		re    *regexp.Regexp
 		label string
 	}{
@@ -106,7 +120,50 @@ func ParseNFO(raw []byte) (nfoXML, error) {
 	return n, nil
 }
 
+type mediaCacheEntry struct {
+	expires time.Time
+	data    map[string]MediaMeta
+}
+
+var (
+	mediaCacheMu sync.Mutex
+	mediaCache   = map[string]mediaCacheEntry{}
+)
+
+const (
+	mediaCacheTTL        = 30 * time.Second
+	mediaCacheMaxEntries = 512
+	mediaProbeMaxConc    = 4
+)
+
+func mediaCacheKey(drv drivers.Driver, entries []drivers.FileEntry) string {
+	h := sha256.New()
+	_, _ = io.WriteString(h, drv.Type())
+	for _, e := range entries {
+		_, _ = fmt.Fprintf(h, "|%s:%d:%d:%v", e.Path, e.Size, e.ModTime.Unix(), e.IsDir)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cloneMediaMap(src map[string]MediaMeta) map[string]MediaMeta {
+	dst := make(map[string]MediaMeta, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
 func EnrichMediaForDir(ctx context.Context, drv drivers.Driver, entries []drivers.FileEntry) map[string]MediaMeta {
+	key := mediaCacheKey(drv, entries)
+	now := time.Now()
+	mediaCacheMu.Lock()
+	if ce, ok := mediaCache[key]; ok && now.Before(ce.expires) {
+		res := cloneMediaMap(ce.data)
+		mediaCacheMu.Unlock()
+		return res
+	}
+	mediaCacheMu.Unlock()
+
 	out := map[string]MediaMeta{}
 	posterByStem := map[string]string{}
 	nfoByStem := map[string]string{}
@@ -131,34 +188,10 @@ func EnrichMediaForDir(ctx context.Context, drv drivers.Driver, entries []driver
 		}
 	}
 
+	var dirEntries []drivers.FileEntry
 	for _, e := range entries {
 		if e.IsDir {
-			meta := ParseMediaFilename(e.Name)
-			if sub, err := drv.List(ctx, e.Path); err == nil {
-				for _, se := range sub {
-					sl := strings.ToLower(se.Name)
-					if se.Category == "image" && (sl == "poster.jpg" || sl == "poster.png" || sl == "folder.jpg" || sl == "cover.jpg" || sl == "cover.png" || meta.PosterPath == "") {
-						meta.PosterPath = se.Path
-					}
-					if se.Category == "video" && len(meta.Badges) == 0 {
-						vm := ParseMediaFilename(se.Name)
-						meta.Badges = vm.Badges
-						if meta.Episode == "" {
-							meta.Episode = vm.Episode
-						}
-					}
-					if strings.HasSuffix(sl, ".nfo") && meta.Plot == "" {
-						if rc, _, _, err := drv.Open(ctx, se.Path, 0, 64*1024); err == nil {
-							b, _ := io.ReadAll(io.LimitReader(rc, 64*1024))
-							rc.Close()
-							if nfo, err := ParseNFO(b); err == nil {
-								applyNFO(&meta, nfo)
-							}
-						}
-					}
-				}
-			}
-			out[e.Path] = meta
+			dirEntries = append(dirEntries, e)
 			continue
 		}
 		if e.Category == "video" || e.Category == "image" {
@@ -183,6 +216,73 @@ func EnrichMediaForDir(ctx context.Context, drv drivers.Driver, entries []driver
 			out[e.Path] = meta
 		}
 	}
+
+	// Probe subdirectories with bounded concurrency to prevent rate limiting
+	if len(dirEntries) > 0 {
+		sem := make(chan struct{}, mediaProbeMaxConc)
+		var wg sync.WaitGroup
+		var outMu sync.Mutex
+		for _, de := range dirEntries {
+			if ctx.Err() != nil {
+				break
+			}
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(e drivers.FileEntry) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				meta := ParseMediaFilename(e.Name)
+				if ctx.Err() == nil {
+					if sub, err := drv.List(ctx, e.Path); err == nil {
+						for _, se := range sub {
+							sl := strings.ToLower(se.Name)
+							if se.Category == "image" && (sl == "poster.jpg" || sl == "poster.png" || sl == "folder.jpg" || sl == "cover.jpg" || sl == "cover.png" || meta.PosterPath == "") {
+								meta.PosterPath = se.Path
+							}
+							if se.Category == "video" && len(meta.Badges) == 0 {
+								vm := ParseMediaFilename(se.Name)
+								meta.Badges = vm.Badges
+								if meta.Episode == "" {
+									meta.Episode = vm.Episode
+								}
+							}
+							if strings.HasSuffix(sl, ".nfo") && meta.Plot == "" {
+								if rc, _, _, err := drv.Open(ctx, se.Path, 0, 64*1024); err == nil {
+									b, _ := io.ReadAll(io.LimitReader(rc, 64*1024))
+									rc.Close()
+									if nfo, err := ParseNFO(b); err == nil {
+										applyNFO(&meta, nfo)
+									}
+								}
+							}
+						}
+					}
+				}
+				outMu.Lock()
+				out[e.Path] = meta
+				outMu.Unlock()
+			}(de)
+		}
+		wg.Wait()
+	}
+
+	mediaCacheMu.Lock()
+	if len(mediaCache) >= mediaCacheMaxEntries {
+		for k, ce := range mediaCache {
+			if now.After(ce.expires) {
+				delete(mediaCache, k)
+			}
+		}
+		if len(mediaCache) >= mediaCacheMaxEntries {
+			mediaCache = map[string]mediaCacheEntry{}
+		}
+	}
+	mediaCache[key] = mediaCacheEntry{
+		expires: now.Add(mediaCacheTTL),
+		data:    cloneMediaMap(out),
+	}
+	mediaCacheMu.Unlock()
+
 	return out
 }
 
@@ -273,7 +373,14 @@ func FindDuplicates(ctx context.Context, drv drivers.Driver, basePath, mode stri
 				if err != nil {
 					continue
 				}
-				buckets[h.SHA256] = append(buckets[h.SHA256], f)
+				digest := h.SHA256
+				if digest == "" {
+					digest = h.SHA1
+				}
+				if digest == "" {
+					continue
+				}
+				buckets[digest] = append(buckets[digest], f)
 			}
 		}
 	}
@@ -529,12 +636,87 @@ func FlattenSubfolders(ctx context.Context, drv drivers.Driver, basePath string,
 	return res, nil
 }
 
-// ---------- 5. Subtitle Auto-Discovery & SRT/ASS -> WebVTT Converter ----------
+// ---------- 5. Subtitle Auto-Discovery, Encoding Detection & SRT/ASS -> WebVTT Converter ----------
 
 var (
 	reSRTTiming = regexp.MustCompile(`(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})`)
 	reASSTags   = regexp.MustCompile(`\{[^}]*\}`)
 )
+
+func decodeWithEncoding(raw []byte, enc encoding.Encoding) (string, bool) {
+	decoded, _, err := transform.Bytes(enc.NewDecoder(), raw)
+	if err != nil {
+		return "", false
+	}
+	return string(decoded), true
+}
+
+func scoreDecodedChinese(s string) int {
+	score := 0
+	for _, r := range s {
+		switch {
+		case r == utf8.RuneError:
+			score -= 20
+		case r >= 0x4E00 && r <= 0x9FFF: // CJK Unified Ideographs
+			score += 3
+		case r >= 0x3000 && r <= 0x303F || r >= 0xFF00 && r <= 0xFFEF: // CJK punctuation
+			score += 2
+		case r == '\n' || r == '\r' || r == '\t' || (r >= 0x20 && r <= 0x7E):
+			score += 1
+		case unicode.IsControl(r):
+			score -= 5
+		default:
+			score -= 2
+		}
+	}
+	return score
+}
+
+// DecodeSubtitleBytes automatically detects UTF-8 (with or without BOM),
+// UTF-16 LE/BE, GB18030/GBK, and Big5, returning clean UTF-8 text.
+func DecodeSubtitleBytes(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	// UTF-8 BOM
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		return string(raw[3:])
+	}
+	// UTF-16 LE BOM
+	if bytes.HasPrefix(raw, []byte{0xFF, 0xFE}) {
+		if s, ok := decodeWithEncoding(raw, xunicode.UTF16(xunicode.LittleEndian, xunicode.ExpectBOM)); ok {
+			return s
+		}
+	}
+	// UTF-16 BE BOM
+	if bytes.HasPrefix(raw, []byte{0xFE, 0xFF}) {
+		if s, ok := decodeWithEncoding(raw, xunicode.UTF16(xunicode.BigEndian, xunicode.ExpectBOM)); ok {
+			return s
+		}
+	}
+	// Valid UTF-8
+	if utf8.Valid(raw) {
+		return string(raw)
+	}
+	// Try GB18030 (superset of GBK/GB2312) and Big5, pick highest quality decode
+	gbStr, gbOK := decodeWithEncoding(raw, simplifiedchinese.GB18030)
+	big5Str, big5OK := decodeWithEncoding(raw, traditionalchinese.Big5)
+	if gbOK && big5OK {
+		gbScore := scoreDecodedChinese(gbStr)
+		big5Score := scoreDecodedChinese(big5Str)
+		if big5Score > gbScore {
+			return big5Str
+		}
+		return gbStr
+	}
+	if gbOK {
+		return gbStr
+	}
+	if big5OK {
+		return big5Str
+	}
+	return string(raw)
+}
 
 func shiftVTTTimestamp(h, m, s, ms int, offsetMs int) string {
 	total := ((h*60+m)*60+s)*1000 + ms + offsetMs
@@ -642,7 +824,24 @@ type BatchRenameDiff struct {
 	NewName string `json:"newName"`
 }
 
+type BatchRenameFailure struct {
+	OldPath string `json:"oldPath"`
+	NewPath string `json:"newPath"`
+	Error   string `json:"error"`
+}
+
 var reAdDomain = regexp.MustCompile(`(?i)(www\.[a-z0-9\-]+\.[a-z]{2,}|[a-z0-9\-]+\.(com|net|org|cc|tv|me))`)
+
+// cleanAdBrackets removes ad tags while preserving release years like (2024)/(1999)
+// and legitimate edition markers like (Director's Cut) or (Remastered).
+func cleanAdBrackets(stem string) string {
+	return reBracketed.ReplaceAllStringFunc(stem, func(m string) string {
+		if rePureYearParen.MatchString(m) || reEditionParen.MatchString(m) {
+			return m
+		}
+		return " "
+	})
+}
 
 func ComputeBatchRenameDiffs(req BatchRenameReq) ([]BatchRenameDiff, error) {
 	if req.StartNumber <= 0 {
@@ -668,7 +867,7 @@ func ComputeBatchRenameDiffs(req BatchRenameReq) ([]BatchRenameDiff, error) {
 		newStem := stem
 
 		if req.CleanAds {
-			newStem = reBracketed.ReplaceAllString(newStem, " ")
+			newStem = cleanAdBrackets(newStem)
 			newStem = reAdDomain.ReplaceAllString(newStem, " ")
 			newStem = strings.Join(strings.Fields(newStem), " ")
 			if newStem == "" {
@@ -707,7 +906,7 @@ func ComputeBatchRenameDiffs(req BatchRenameReq) ([]BatchRenameDiff, error) {
 		}
 
 		newName := strings.TrimSpace(newStem) + ext
-		if strings.ContainsAny(newName, "/\\") || newName == "" || newName == ext {
+		if newName == "." || newName == ".." || strings.ContainsAny(newName, "/\\") || newName == "" || newName == ext {
 			return nil, fmt.Errorf("invalid generated name for %s", oldName)
 		}
 		diffs = append(diffs, BatchRenameDiff{
@@ -723,6 +922,11 @@ func ComputeBatchRenameDiffs(req BatchRenameReq) ([]BatchRenameDiff, error) {
 // ---------- 7. Remote URL Download to Drive (SSRF-Protected) ----------
 
 func RemoteURLDownloadToDrive(ctx context.Context, tm *TransferManager, store *Store, driveID, targetDir, rawURL, customName string) (TransferRecord, error) {
+	if driveID != "" {
+		if cfg, ok := store.GetDrive(driveID); ok && cfg.Type == "open115" {
+			return TransferRecord{}, errors.New("当前 115 开放平台直连驱动暂不支持上传或远程抓取到 115（需要官方开发者 upload_token 分片上传权限）；请改选本地/WebDAV/S3 网盘或通过 OpenList WebDAV 挂载")
+		}
+	}
 	if err := drivers.ValidateEndpoint(rawURL, false); err != nil {
 		return TransferRecord{}, err
 	}
@@ -767,19 +971,34 @@ func RemoteURLDownloadToDrive(ctx context.Context, tm *TransferManager, store *S
 	}
 
 	stagedDir := filepath.Join(store.DataDir(), "staging")
-	_ = os.MkdirAll(stagedDir, 0o700)
-	tmpPath := filepath.Join(stagedDir, "url-"+randomHex(6)+"-"+fileName)
-	f, err := os.Create(tmpPath)
+	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
+		return TransferRecord{}, err
+	}
+	rid, err := randomHexStrict(6)
+	if err != nil {
+		return TransferRecord{}, err
+	}
+	tmpPath := filepath.Join(stagedDir, "url-"+rid+"-"+fileName)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return TransferRecord{}, err
 	}
 	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, 512<<20))
-	f.Close()
+	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
 		return TransferRecord{}, copyErr
 	}
-	return tm.EnqueueUpload(driveID, remotePath, tmpPath, n)
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return TransferRecord{}, closeErr
+	}
+	rec, err := tm.EnqueueUpload(driveID, remotePath, tmpPath, n)
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return TransferRecord{}, err
+	}
+	return rec, nil
 }
 
 // ---------- 8. Batch Export File List / M3U Playlist ----------
@@ -793,7 +1012,10 @@ func ExportFileList(format, baseURL, token, driveID string, entries []drivers.Fi
 			if e.IsDir {
 				continue
 			}
-			q := url.Values{"driveId": {driveID}, "path": {e.Path}, "token": {token}}
+			q := url.Values{"driveId": {driveID}, "path": {e.Path}}
+			if token != "" {
+				q.Set("token", token)
+			}
 			b.WriteString(fmt.Sprintf("#EXTINF:-1,%s\n%s/api/stream?%s\n", e.Name, strings.TrimRight(baseURL, "/"), q.Encode()))
 		}
 		return b.String(), "audio/x-mpegurl; charset=utf-8", "clouddeck-playlist.m3u"

@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"clouddeck/drivers"
 )
@@ -68,7 +70,7 @@ func dataDirCandidates() []string {
 		// Preserve existing Roaming store if it already exists and is writable
 		if roaming := os.Getenv("APPDATA"); roaming != "" {
 			rd := filepath.Join(roaming, "CloudDeck")
-			if _, err := os.Stat(filepath.Join(rd, "store.json")); err == nil {
+			if _, err := os.Stat(filepath.Join(rd, "state.json")); err == nil {
 				cands = append(cands, rd)
 			}
 		}
@@ -155,8 +157,11 @@ func NewStore(dataDir string) (*Store, error) {
 			Transfers: []TransferRecord{},
 		},
 	}
-	_ = s.load()
-	// Ensure at least one default local drive exists for immediate zero-config experience
+	// Never swallow corruption / decryption errors; abort before overwriting existing files
+	if err := s.load(); err != nil {
+		return nil, fmt.Errorf("加载配置或网盘凭据失败（为防止覆盖已有数据已中止，请先备份 %s）：%w", dataDir, err)
+	}
+	// Ensure at least one default local drive exists for fresh installs
 	if len(s.drives) == 0 {
 		defaultRoot := filepath.Join(dataDir, "MyCloudDrive")
 		_ = os.MkdirAll(defaultRoot, 0o755)
@@ -168,7 +173,9 @@ func NewStore(dataDir string) (*Store, error) {
 				RootPath: defaultRoot,
 			},
 		}
-		_ = s.saveDrivesLocked()
+		if err := s.saveDrivesLocked(); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -179,38 +186,49 @@ func (s *Store) statePath() string  { return filepath.Join(s.dataDir, "state.jso
 func (s *Store) drivesPath() string { return filepath.Join(s.dataDir, "vault.enc") }
 
 func (s *Store) load() error {
-	if raw, err := os.ReadFile(s.statePath()); err == nil {
+	if raw, err := os.ReadFile(s.statePath()); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read state.json: %w", err)
+		}
+	} else {
 		var loaded StoreData
-		if json.Unmarshal(raw, &loaded) == nil {
-			if loaded.Stars == nil {
-				loaded.Stars = map[string]bool{}
-			}
-			if loaded.FileTags == nil {
-				loaded.FileTags = map[string][]string{}
-			}
-			if loaded.Settings.MaxConcurrent <= 0 {
-				loaded.Settings.MaxConcurrent = 3
-			}
-			if loaded.Settings.Theme == "" {
-				loaded.Settings.Theme = "light"
-			}
-			if loaded.Settings.Language == "" {
-				loaded.Settings.Language = "zh-CN"
-			}
-			if loaded.Settings.DefaultDownloadDir == "" {
-				loaded.Settings.DefaultDownloadDir = defaultDownloadDir(s.dataDir)
-			}
-			if loaded.Settings.AutoLockMinutes <= 0 {
-				loaded.Settings.AutoLockMinutes = 15
-			}
-			s.data = loaded
+		if err := json.Unmarshal(raw, &loaded); err != nil {
+			return fmt.Errorf("parse state.json: %w", err)
 		}
+		if loaded.Stars == nil {
+			loaded.Stars = map[string]bool{}
+		}
+		if loaded.FileTags == nil {
+			loaded.FileTags = map[string][]string{}
+		}
+		if loaded.Settings.MaxConcurrent <= 0 {
+			loaded.Settings.MaxConcurrent = 3
+		}
+		if loaded.Settings.Theme == "" {
+			loaded.Settings.Theme = "light"
+		}
+		if loaded.Settings.Language == "" {
+			loaded.Settings.Language = "zh-CN"
+		}
+		if loaded.Settings.DefaultDownloadDir == "" {
+			loaded.Settings.DefaultDownloadDir = defaultDownloadDir(s.dataDir)
+		}
+		if loaded.Settings.AutoLockMinutes <= 0 {
+			loaded.Settings.AutoLockMinutes = 15
+		}
+		s.data = loaded
 	}
-	if blob, err := os.ReadFile(s.drivesPath()); err == nil {
-		var ds []drivers.DriveConfig
-		if openJSON(s.masterKey, blob, &ds) == nil {
-			s.drives = ds
+
+	if blob, err := os.ReadFile(s.drivesPath()); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read vault.enc: %w", err)
 		}
+	} else {
+		var ds []drivers.DriveConfig
+		if err := openJSON(s.masterKey, blob, &ds); err != nil {
+			return fmt.Errorf("decrypt vault.enc: %w", err)
+		}
+		s.drives = ds
 	}
 	return nil
 }
@@ -224,11 +242,53 @@ func (s *Store) saveDrivesLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp := s.drivesPath() + ".tmp"
-	if err := os.WriteFile(tmp, blob, 0o600); err != nil {
+	return atomicWriteFile(s.drivesPath(), blob, 0o600)
+}
+
+// atomicWriteFile writes data to a unique temp file in the target directory,
+// enforces permissions, fsyncs, closes, and atomically renames over target.
+func atomicWriteFile(target string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Rename(tmp, s.drivesPath())
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, target); err != nil {
+		return err
+	}
+	cleanup = false
+	if runtime.GOOS != "windows" {
+		if df, err := os.Open(dir); err == nil {
+			_ = df.Sync()
+			_ = df.Close()
+		}
+	}
+	return nil
 }
 
 func atomicWriteJSON(path string, v any, perm os.FileMode) error {
@@ -236,11 +296,7 @@ func atomicWriteJSON(path string, v any, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, perm); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return atomicWriteFile(path, b, perm)
 }
 
 func (s *Store) ListDrives(masked bool) []drivers.DriveConfig {
@@ -285,9 +341,16 @@ func (s *Store) UpsertDrive(cfg drivers.DriveConfig) (drivers.DriveConfig, error
 		return cfg, errors.New("drive name is required")
 	}
 	if cfg.ID == "" {
-		cfg.ID = "drv-" + randomHex(6)
+		id, err := randomHexStrict(6)
+		if err != nil {
+			return cfg, err
+		}
+		cfg.ID = "drv-" + id
 	}
-	for i, existing := range s.drives {
+	next := make([]drivers.DriveConfig, len(s.drives))
+	copy(next, s.drives)
+	replaced := false
+	for i, existing := range next {
 		if existing.ID == cfg.ID {
 			if cfg.Password == "********" {
 				cfg.Password = existing.Password
@@ -301,12 +364,23 @@ func (s *Store) UpsertDrive(cfg drivers.DriveConfig) (drivers.DriveConfig, error
 			if cfg.RefreshToken == "********" {
 				cfg.RefreshToken = existing.RefreshToken
 			}
-			s.drives[i] = cfg
-			return cfg, s.saveDrivesLocked()
+			next[i] = cfg
+			replaced = true
+			break
 		}
 	}
-	s.drives = append(s.drives, cfg)
-	return cfg, s.saveDrivesLocked()
+	if !replaced {
+		next = append(next, cfg)
+	}
+	blob, err := sealJSON(s.masterKey, next)
+	if err != nil {
+		return cfg, err
+	}
+	if err := atomicWriteFile(s.drivesPath(), blob, 0o600); err != nil {
+		return cfg, err
+	}
+	s.drives = next
+	return cfg, nil
 }
 
 func (s *Store) DeleteDrive(id string) error {
@@ -318,8 +392,15 @@ func (s *Store) DeleteDrive(id string) error {
 			next = append(next, d)
 		}
 	}
+	blob, err := sealJSON(s.masterKey, next)
+	if err != nil {
+		return err
+	}
+	if err := atomicWriteFile(s.drivesPath(), blob, 0o600); err != nil {
+		return err
+	}
 	s.drives = next
-	return s.saveDrivesLocked()
+	return nil
 }
 
 func (s *Store) GetSettings() AppSettings {
@@ -357,9 +438,14 @@ func (s *Store) SaveSettings(st AppSettings) error {
 		st.DefaultDownloadDir = defaultDownloadDir(s.dataDir)
 	}
 	_ = os.MkdirAll(st.DefaultDownloadDir, 0o755)
-	_ = setAutostart(st.Autostart)
+	prev := s.data.Settings
 	s.data.Settings = st
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		s.data.Settings = prev
+		return err
+	}
+	_ = setAutostart(st.Autostart)
+	return nil
 }
 
 func fileKey(driveID, vpath string) string {
@@ -370,12 +456,21 @@ func (s *Store) ToggleStar(driveID, vpath string, starred bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := fileKey(driveID, vpath)
+	prev, hadPrev := s.data.Stars[k]
 	if starred {
 		s.data.Stars[k] = true
 	} else {
 		delete(s.data.Stars, k)
 	}
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		if hadPrev {
+			s.data.Stars[k] = prev
+		} else {
+			delete(s.data.Stars, k)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) IsStarred(driveID, vpath string) bool {
@@ -415,14 +510,30 @@ func (s *Store) AddTag(name, color string) (TagDef, error) {
 	if color == "" {
 		color = "#2563EB"
 	}
-	t := TagDef{ID: "tag-" + randomHex(4), Name: name, Color: color}
-	s.data.Tags = append(s.data.Tags, t)
-	return t, s.saveStateLocked()
+	id, err := randomHexStrict(4)
+	if err != nil {
+		return TagDef{}, err
+	}
+	t := TagDef{ID: "tag-" + id, Name: name, Color: color}
+	prev := s.data.Tags
+	s.data.Tags = append(append([]TagDef(nil), prev...), t)
+	if err := s.saveStateLocked(); err != nil {
+		s.data.Tags = prev
+		return TagDef{}, err
+	}
+	return t, nil
 }
 
 func (s *Store) DeleteTag(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prevTags := s.data.Tags
+	prevFileTags := make(map[string][]string, len(s.data.FileTags))
+	for k, v := range s.data.FileTags {
+		cp := make([]string, len(v))
+		copy(cp, v)
+		prevFileTags[k] = cp
+	}
 	next := make([]TagDef, 0, len(s.data.Tags))
 	for _, t := range s.data.Tags {
 		if t.ID != id {
@@ -443,19 +554,35 @@ func (s *Store) DeleteTag(id string) error {
 			s.data.FileTags[k] = filtered
 		}
 	}
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		s.data.Tags = prevTags
+		s.data.FileTags = prevFileTags
+		return err
+	}
+	return nil
 }
 
 func (s *Store) SetFileTags(driveID, vpath string, tagIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	k := fileKey(driveID, vpath)
-	if len(tagIDs) == 0 {
+	prev, hadPrev := s.data.FileTags[k]
+	copied := make([]string, len(tagIDs))
+	copy(copied, tagIDs)
+	if len(copied) == 0 {
 		delete(s.data.FileTags, k)
 	} else {
-		s.data.FileTags[k] = tagIDs
+		s.data.FileTags[k] = copied
 	}
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		if hadPrev {
+			s.data.FileTags[k] = prev
+		} else {
+			delete(s.data.FileTags, k)
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) GetFileTags(driveID, vpath string) []string {
@@ -498,39 +625,93 @@ func (s *Store) UpsertSyncTask(t SyncTask) (SyncTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if t.ID == "" {
-		t.ID = "sync-" + randomHex(5)
+		id, err := randomHexStrict(5)
+		if err != nil {
+			return t, err
+		}
+		t.ID = "sync-" + id
 	}
-	for i, cur := range s.data.SyncTasks {
+	prev := s.data.SyncTasks
+	next := make([]SyncTask, len(prev))
+	copy(next, prev)
+	replaced := false
+	for i, cur := range next {
 		if cur.ID == t.ID {
-			s.data.SyncTasks[i] = t
-			return t, s.saveStateLocked()
+			next[i] = t
+			replaced = true
+			break
 		}
 	}
-	s.data.SyncTasks = append(s.data.SyncTasks, t)
-	return t, s.saveStateLocked()
+	if !replaced {
+		next = append(next, t)
+	}
+	s.data.SyncTasks = next
+	if err := s.saveStateLocked(); err != nil {
+		s.data.SyncTasks = prev
+		return t, err
+	}
+	return t, nil
+}
+
+// UpdateSyncTaskRun updates ONLY execution metadata for an existing sync task,
+// preventing stale snapshots from clobbering concurrent edits or resurrecting deleted tasks.
+func (s *Store) UpdateSyncTaskRun(id string, lastRunAt time.Time, status, summary string, logs []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, cur := range s.data.SyncTasks {
+		if cur.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil // Task was deleted while running; do not resurrect
+	}
+	prev := s.data.SyncTasks[idx]
+	cpLogs := make([]string, len(logs))
+	copy(cpLogs, logs)
+	s.data.SyncTasks[idx].LastRunAt = lastRunAt
+	s.data.SyncTasks[idx].LastStatus = status
+	s.data.SyncTasks[idx].LastSummary = summary
+	s.data.SyncTasks[idx].LastLogs = cpLogs
+	if err := s.saveStateLocked(); err != nil {
+		s.data.SyncTasks[idx] = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteSyncTask(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := make([]SyncTask, 0, len(s.data.SyncTasks))
-	for _, t := range s.data.SyncTasks {
+	prev := s.data.SyncTasks
+	next := make([]SyncTask, 0, len(prev))
+	for _, t := range prev {
 		if t.ID != id {
 			next = append(next, t)
 		}
 	}
 	s.data.SyncTasks = next
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		s.data.SyncTasks = prev
+		return err
+	}
+	return nil
 }
 
 func (s *Store) AddTransferHistory(rec TransferRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.data.Transfers = append([]TransferRecord{rec}, s.data.Transfers...)
-	if len(s.data.Transfers) > 100 {
-		s.data.Transfers = s.data.Transfers[:100]
+	prev := s.data.Transfers
+	next := append([]TransferRecord{rec}, prev...)
+	if len(next) > 100 {
+		next = next[:100]
 	}
-	_ = s.saveStateLocked()
+	s.data.Transfers = next
+	if err := s.saveStateLocked(); err != nil {
+		s.data.Transfers = prev
+	}
 }
 
 func (s *Store) ListTransferHistory() []TransferRecord {
@@ -544,6 +725,11 @@ func (s *Store) ListTransferHistory() []TransferRecord {
 func (s *Store) ClearTransferHistory() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	prev := s.data.Transfers
 	s.data.Transfers = []TransferRecord{}
-	return s.saveStateLocked()
+	if err := s.saveStateLocked(); err != nil {
+		s.data.Transfers = prev
+		return err
+	}
+	return nil
 }

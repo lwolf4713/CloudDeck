@@ -37,6 +37,7 @@ type Open115Driver struct {
 	mu          sync.RWMutex
 	pathToID    map[string]string
 	pathToPick  map[string]string
+	pathToSHA1  map[string]string
 	onTokenSave func(accessToken, refreshToken string, expiry int64)
 }
 
@@ -60,6 +61,7 @@ func NewOpen115Driver(cfg DriveConfig) (*Open115Driver, error) {
 		client:       &http.Client{Timeout: 45 * time.Second},
 		pathToID:     map[string]string{"/": "0"},
 		pathToPick:   map[string]string{},
+		pathToSHA1:   map[string]string{},
 	}, nil
 }
 
@@ -76,7 +78,9 @@ type Open115DeviceAuth struct {
 
 func GeneratePKCE() (verifier, challenge string) {
 	buf := make([]byte, 32)
-	_, _ = rand.Read(buf)
+	if _, err := rand.Read(buf); err != nil {
+		panic("csprng read failed: " + err.Error())
+	}
 	verifier = base64.RawURLEncoding.EncodeToString(buf)
 	sum := sha256.Sum256([]byte(verifier))
 	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
@@ -336,59 +340,79 @@ func (d *Open115Driver) List(ctx context.Context, dirPath string) ([]FileEntry, 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := d.apiDo(ctx, http.MethodGet, "/open/ufile/files", url.Values{
-		"cid":      {cid},
-		"limit":    {"200"},
-		"show_dir": {"1"},
-	}, nil)
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
-		State   bool   `json:"state"`
-		Message string `json:"message"`
-		Data    []struct {
-			FID      string `json:"fid"`
-			PID      string `json:"pid"`
-			FN       string `json:"fn"`
-			FC       string `json:"fc"` // "0" folder, "1" file
-			FS       int64  `json:"fs"`
-			PC       string `json:"pc"` // pick_code
-			SHA1     string `json:"sha1"`
-			Upt      int64  `json:"upt"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]FileEntry, 0, len(res.Data))
-	d.mu.Lock()
-	for _, it := range res.Data {
-		isDir := it.FC == "0"
-		childPath := path.Join(clean, it.FN)
-		d.pathToID[childPath] = it.FID
-		if it.PC != "" {
-			d.pathToPick[childPath] = it.PC
+
+	const pageSize = 200
+	const maxPages = 500
+	var out []FileEntry
+	offset := 0
+
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		cat, ext, mime := ClassifyFile(it.FN, isDir)
-		mt := time.Now().UTC()
-		if it.Upt > 0 {
-			mt = time.Unix(it.Upt, 0).UTC()
+		raw, err := d.apiDo(ctx, http.MethodGet, "/open/ufile/files", url.Values{
+			"cid":      {cid},
+			"limit":    {strconv.Itoa(pageSize)},
+			"offset":   {strconv.Itoa(offset)},
+			"show_dir": {"1"},
+		}, nil)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, FileEntry{
-			ID:       it.FID,
-			Name:     it.FN,
-			Path:     childPath,
-			IsDir:    isDir,
-			Size:     it.FS,
-			ModTime:  mt,
-			MimeType: mime,
-			Category: cat,
-			Ext:      ext,
-			SHA1:     it.SHA1,
-		})
+		var res struct {
+			State   bool   `json:"state"`
+			Message string `json:"message"`
+			Count   int    `json:"count"`
+			Data    []struct {
+				FID  string `json:"fid"`
+				PID  string `json:"pid"`
+				FN   string `json:"fn"`
+				FC   string `json:"fc"` // "0" folder, "1" file
+				FS   int64  `json:"fs"`
+				PC   string `json:"pc"` // pick_code
+				SHA1 string `json:"sha1"`
+				Upt  int64  `json:"upt"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		d.mu.Lock()
+		for _, it := range res.Data {
+			isDir := it.FC == "0"
+			childPath := path.Join(clean, it.FN)
+			d.pathToID[childPath] = it.FID
+			if it.PC != "" {
+				d.pathToPick[childPath] = it.PC
+			}
+			if it.SHA1 != "" {
+				d.pathToSHA1[childPath] = strings.ToLower(strings.TrimSpace(it.SHA1))
+			}
+			cat, ext, mime := ClassifyFile(it.FN, isDir)
+			mt := time.Now().UTC()
+			if it.Upt > 0 {
+				mt = time.Unix(it.Upt, 0).UTC()
+			}
+			out = append(out, FileEntry{
+				ID:       it.FID,
+				Name:     it.FN,
+				Path:     childPath,
+				IsDir:    isDir,
+				Size:     it.FS,
+				ModTime:  mt,
+				MimeType: mime,
+				Category: cat,
+				Ext:      ext,
+				SHA1:     strings.ToLower(strings.TrimSpace(it.SHA1)),
+			})
+		}
+		d.mu.Unlock()
+
+		offset += len(res.Data)
+		if len(res.Data) < pageSize || (res.Count > 0 && offset >= res.Count) {
+			break
+		}
 	}
-	d.mu.Unlock()
 	return out, nil
 }
 
@@ -502,7 +526,7 @@ func (d *Open115Driver) Open(ctx context.Context, filePath string, offset, lengt
 }
 
 func (d *Open115Driver) Upload(ctx context.Context, filePath string, r io.Reader, size int64) error {
-	return errors.New("115 Open Platform OSS multipart upload requires an authorized developer AppID with upload_token scope; use 115 Official Open Platform upload flow or mount via OpenList WebDAV")
+	return errors.New("当前 115 开放平台直连驱动暂不支持上传或远程抓取到 115（需要官方开发者 upload_token 分片上传权限）；如需上传请改用 OpenList WebDAV 挂载或 115 官方客户端 / 115 Open Platform upload requires developer upload_token scope; mount via OpenList WebDAV or use the official 115 client")
 }
 
 func (d *Open115Driver) Rename(ctx context.Context, oldPath, newPath string) error {
@@ -550,6 +574,9 @@ func (d *Open115Driver) Copy(ctx context.Context, srcPath, dstPath string) error
 }
 
 func (d *Open115Driver) Delete(ctx context.Context, filePath string, permanent bool) error {
+	if permanent {
+		return errors.New("115 开放平台删除接口仅支持移入回收站，如需永久删除请前往「回收站」页面操作 / 115 Open API delete moves items to trash; permanent deletion must be performed in Trash")
+	}
 	fid, err := d.resolveID(ctx, filePath)
 	if err != nil {
 		return err
@@ -561,75 +588,128 @@ func (d *Open115Driver) Delete(ctx context.Context, filePath string, permanent b
 }
 
 func (d *Open115Driver) Search(ctx context.Context, query string, category string) ([]FileEntry, error) {
-	raw, err := d.apiDo(ctx, http.MethodGet, "/open/ufile/search", url.Values{
-		"search_value": {query},
-		"limit":        {"100"},
-	}, nil)
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
-		Data []struct {
-			FileID   string `json:"file_id"`
-			FileName string `json:"file_name"`
-			FileSize int64  `json:"file_size"`
-			Category string `json:"file_category"`
-			PickCode string `json:"pick_code"`
-			Upt      string `json:"user_utime"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]FileEntry, 0, len(res.Data))
-	for _, it := range res.Data {
-		isDir := it.Category == "0"
-		cat, ext, mime := ClassifyFile(it.FileName, isDir)
-		if category != "" && category != "all" && cat != category {
-			continue
+	const pageSize = 100
+	const maxPages = 50
+	var out []FileEntry
+	offset := 0
+	seenPaths := map[string]bool{}
+
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		ts, _ := strconv.ParseInt(it.Upt, 10, 64)
-		out = append(out, FileEntry{
-			ID:       it.FileID,
-			Name:     it.FileName,
-			Path:     "/" + it.FileName,
-			IsDir:    isDir,
-			Size:     it.FileSize,
-			ModTime:  time.Unix(ts, 0).UTC(),
-			MimeType: mime,
-			Category: cat,
-			Ext:      ext,
-		})
+		raw, err := d.apiDo(ctx, http.MethodGet, "/open/ufile/search", url.Values{
+			"search_value": {query},
+			"limit":        {strconv.Itoa(pageSize)},
+			"offset":       {strconv.Itoa(offset)},
+		}, nil)
+		if err != nil {
+			return nil, err
+		}
+		var res struct {
+			Count int `json:"count"`
+			Data  []struct {
+				FileID   string `json:"file_id"`
+				ParentID string `json:"parent_id"`
+				FileName string `json:"file_name"`
+				FileSize int64  `json:"file_size"`
+				Category string `json:"file_category"`
+				PickCode string `json:"pick_code"`
+				SHA1     string `json:"sha1"`
+				Upt      string `json:"user_utime"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		d.mu.Lock()
+		for _, it := range res.Data {
+			isDir := it.Category == "0"
+			cat, ext, mime := ClassifyFile(it.FileName, isDir)
+			vpath := "/" + it.FileName
+			if seenPaths[vpath] && it.ParentID != "" {
+				vpath = "/" + it.ParentID + "/" + it.FileName
+			}
+			seenPaths[vpath] = true
+			if it.FileID != "" {
+				d.pathToID[vpath] = it.FileID
+			}
+			if it.PickCode != "" {
+				d.pathToPick[vpath] = it.PickCode
+			}
+			if it.SHA1 != "" {
+				d.pathToSHA1[vpath] = strings.ToLower(strings.TrimSpace(it.SHA1))
+			}
+			if category != "" && category != "all" && cat != category {
+				continue
+			}
+			ts, _ := strconv.ParseInt(it.Upt, 10, 64)
+			out = append(out, FileEntry{
+				ID:       it.FileID,
+				Name:     it.FileName,
+				Path:     vpath,
+				IsDir:    isDir,
+				Size:     it.FileSize,
+				ModTime:  time.Unix(ts, 0).UTC(),
+				MimeType: mime,
+				Category: cat,
+				Ext:      ext,
+				SHA1:     strings.ToLower(strings.TrimSpace(it.SHA1)),
+			})
+		}
+		d.mu.Unlock()
+
+		offset += len(res.Data)
+		if len(res.Data) < pageSize || (res.Count > 0 && offset >= res.Count) {
+			break
+		}
 	}
 	return out, nil
 }
 
 func (d *Open115Driver) ListTrash(ctx context.Context) ([]TrashItem, error) {
-	raw, err := d.apiDo(ctx, http.MethodGet, "/open/rb/list", url.Values{"limit": {"100"}}, nil)
-	if err != nil {
-		return nil, err
-	}
-	var res struct {
-		Data []struct {
-			ID       string `json:"id"`
-			FileName string `json:"file_name"`
-			FileSize int64  `json:"file_size"`
-			Dtime    string `json:"dtime"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, err
-	}
-	out := make([]TrashItem, 0, len(res.Data))
-	for _, it := range res.Data {
-		ts, _ := strconv.ParseInt(it.Dtime, 10, 64)
-		out = append(out, TrashItem{
-			ID:           it.ID,
-			Name:         it.FileName,
-			OriginalPath: "/" + it.FileName,
-			Size:         it.FileSize,
-			DeletedAt:    time.Unix(ts, 0).UTC(),
-		})
+	const pageSize = 100
+	const maxPages = 100
+	var out []TrashItem
+	offset := 0
+
+	for page := 0; page < maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		raw, err := d.apiDo(ctx, http.MethodGet, "/open/rb/list", url.Values{
+			"limit":  {strconv.Itoa(pageSize)},
+			"offset": {strconv.Itoa(offset)},
+		}, nil)
+		if err != nil {
+			return nil, err
+		}
+		var res struct {
+			Count int `json:"count"`
+			Data  []struct {
+				ID       string `json:"id"`
+				FileName string `json:"file_name"`
+				FileSize int64  `json:"file_size"`
+				Dtime    string `json:"dtime"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil, err
+		}
+		for _, it := range res.Data {
+			ts, _ := strconv.ParseInt(it.Dtime, 10, 64)
+			out = append(out, TrashItem{
+				ID:           it.ID,
+				Name:         it.FileName,
+				OriginalPath: "/" + it.FileName,
+				Size:         it.FileSize,
+				DeletedAt:    time.Unix(ts, 0).UTC(),
+			})
+		}
+		offset += len(res.Data)
+		if len(res.Data) < pageSize || (res.Count > 0 && offset >= res.Count) {
+			break
+		}
 	}
 	return out, nil
 }
@@ -660,8 +740,25 @@ func (d *Open115Driver) EmptyTrash(ctx context.Context) error {
 	return err
 }
 
+// Hash reuses the SHA-1 metadata already returned by 115 listings/search whenever available,
+// avoiding full-file downloads over the network.
 func (d *Open115Driver) Hash(ctx context.Context, filePath string) (HashResult, error) {
-	rc, _, _, err := d.Open(ctx, filePath, 0, 0)
+	clean, err := CleanRemotePath(filePath)
+	if err != nil {
+		return HashResult{}, err
+	}
+	d.mu.RLock()
+	sha1 := d.pathToSHA1[clean]
+	d.mu.RUnlock()
+	if sha1 == "" {
+		if st, err := d.Stat(ctx, clean); err == nil && st.SHA1 != "" {
+			sha1 = st.SHA1
+		}
+	}
+	if sha1 != "" {
+		return HashResult{SHA1: sha1}, nil
+	}
+	rc, _, _, err := d.Open(ctx, clean, 0, 0)
 	if err != nil {
 		return HashResult{}, err
 	}

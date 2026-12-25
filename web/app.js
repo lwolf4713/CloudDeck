@@ -365,7 +365,7 @@
         ${state.items.map(it => {
           const sel = state.selected.has(it.path) ? "selected" : "";
           const thumb = it.category === "image"
-            ? `<img src="${thumbURL(state.activeDriveId, it.path)}" alt="${esc(it.name)}" loading="lazy" onerror="this.remove();" />`
+            ? `<img src="${thumbURL(state.activeDriveId, it.path)}" alt="${esc(it.name)}" loading="lazy" data-remove-on-error="1" />`
             : fileIcon(it);
           return `<div class="file-card ${sel}" data-path="${esc(it.path)}">
             <input type="checkbox" class="card-check" ${sel ? "checked" : ""} />
@@ -590,7 +590,7 @@
         </div>
         <div id="pv-hash-out" class="hash-box hidden"></div>
       `,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">关闭</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">关闭</button>`,
     });
 
     const img = document.getElementById("pv-img");
@@ -843,7 +843,7 @@
               <tbody>${(res.actions || []).map(a => `<tr><td><span class="status-pill">${esc(a.action)}</span></td><td>${esc(a.remotePath)}</td><td>${fmtBytes(a.size)}</td><td>${esc(a.reason)}</td></tr>`).join("")}</tbody>
             </table>
           `,
-          footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">关闭</button>`,
+          footer: `<button class="btn btn-tonal" data-close-modal="1">关闭</button>`,
         });
       } catch (err) { toast("预演失败: " + err.message, "error"); }
     });
@@ -881,7 +881,7 @@
         </div>
       `,
       footer: `
-        <button class="btn btn-tonal" onclick="window.__closeModal()">取消</button>
+        <button class="btn btn-tonal" data-close-modal="1">取消</button>
         <button class="btn btn-primary" id="sy-save">保存任务</button>
       `,
     });
@@ -1166,7 +1166,7 @@
       `,
       footer: `
         <button class="btn btn-tonal" id="dr-test">测试连接</button>
-        <button class="btn btn-tonal" onclick="window.__closeModal()">取消</button>
+        <button class="btn btn-tonal" data-close-modal="1">取消</button>
         <button class="btn btn-primary" id="dr-save">保存挂载</button>
       `,
     });
@@ -1290,7 +1290,7 @@
         <div id="br-preview" class="hash-box" style="margin-top:12px;"></div>
       `,
       footer: `
-        <button class="btn btn-tonal" onclick="window.__closeModal()">取消</button>
+        <button class="btn btn-tonal" data-close-modal="1">取消</button>
         <button class="btn btn-primary" id="br-apply">执行重命名</button>
       `,
     });
@@ -1345,7 +1345,7 @@
     openModal({
       title: mode === "move" ? `移动 ${paths.length} 项到...` : `复制 ${paths.length} 项到...`,
       body: `<div class="form-field"><label>目标云端目录路径</label><input id="mc-target" value="${esc(state.currentPath)}" placeholder="/Documents" /></div>`,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">取消</button><button class="btn btn-primary" id="mc-ok">确认</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="mc-ok">确认</button>`,
     });
     document.getElementById("mc-ok").onclick = async () => {
       try {
@@ -1372,7 +1372,7 @@
           <span class="tag-dot" style="background:${esc(t.color)}"></span>${esc(t.name)}
         </label>`).join("")}
       </div>`,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">取消</button><button class="btn btn-primary" id="ft-save">应用标签</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="ft-save">应用标签</button>`,
     });
     document.getElementById("ft-save").onclick = async () => {
       const tagIds = Array.from(document.querySelectorAll(".ft-chk:checked")).map(x => x.value);
@@ -1387,7 +1387,7 @@
     openModal({
       title: "新建文件夹",
       body: `<div class="form-field"><label>文件夹名称</label><input id="mk-name" placeholder="新建文件夹" autofocus /></div>`,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">取消</button><button class="btn btn-primary" id="mk-ok">创建</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="mk-ok">创建</button>`,
     });
     document.getElementById("mk-ok").onclick = async () => {
       const name = document.getElementById("mk-name").value.trim();
@@ -1406,7 +1406,7 @@
     openModal({
       title: "重命名",
       body: `<div class="form-field"><label>新名称</label><input id="rn-name" value="${esc(entry.name)}" /></div>`,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">取消</button><button class="btn btn-primary" id="rn-ok">保存</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="rn-ok">保存</button>`,
     });
     document.getElementById("rn-ok").onclick = async () => {
       const newName = document.getElementById("rn-name").value.trim();
@@ -1468,7 +1468,7 @@
     dlg.innerHTML = `
       <div class="modal-head">
         <div class="modal-title">${esc(title)}</div>
-        <button class="icon-btn-xs" onclick="window.__closeModal()">✕</button>
+        <button class="icon-btn-xs" data-close-modal="1">✕</button>
       </div>
       <div class="modal-body">${body}</div>
       <div class="modal-foot">${footer || ""}</div>
@@ -1481,6 +1481,16 @@
     document.getElementById("modal-dialog").innerHTML = "";
   }
   window.__closeModal = closeModal;
+document.addEventListener("click", (e) => {
+  if (e.target && e.target.closest && e.target.closest("[data-close-modal]")) {
+    closeModal();
+  }
+});
+document.addEventListener("error", (e) => {
+  if (e.target && e.target.tagName === "IMG" && e.target.hasAttribute("data-remove-on-error")) {
+    e.target.remove();
+  }
+}, true);
 
   function showContextMenu(x, y, items) {
     const menu = document.getElementById("context-menu");
@@ -1530,7 +1540,7 @@
         <div class="form-field"><label>标签名称</label><input id="nt-name" placeholder="例如：家庭相册" /></div>
         <div class="form-field"><label>颜色</label><input id="nt-color" type="color" value="#2563EB" style="padding:2px;" /></div>
       </div>`,
-      footer: `<button class="btn btn-tonal" onclick="window.__closeModal()">取消</button><button class="btn btn-primary" id="nt-ok">创建</button>`,
+      footer: `<button class="btn btn-tonal" data-close-modal="1">取消</button><button class="btn btn-primary" id="nt-ok">创建</button>`,
     });
     document.getElementById("nt-ok").onclick = async () => {
       try {

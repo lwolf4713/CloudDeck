@@ -15,6 +15,8 @@ import (
 	"clouddeck/drivers"
 )
 
+const maxSyncWalkDepth = 32
+
 type SyncTask struct {
 	ID              string    `json:"id"`
 	Name            string    `json:"name"`
@@ -53,46 +55,101 @@ type SyncEngine struct {
 	getDriver func(string) (drivers.Driver, error)
 	mu        sync.Mutex
 	running   map[string]bool
-	stopC     chan struct{}
+	stopOnce  sync.Once
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 }
 
 func NewSyncEngine(store *Store, getDriver func(string) (drivers.Driver, error)) *SyncEngine {
+	ctx, cancel := context.WithCancel(context.Background())
 	se := &SyncEngine{
 		store:     store,
 		getDriver: getDriver,
 		running:   map[string]bool{},
-		stopC:     make(chan struct{}),
+		ctx:       ctx,
+		cancel:    cancel,
 	}
+	se.wg.Add(1)
 	go se.schedulerLoop()
 	return se
 }
 
 func (se *SyncEngine) Stop() {
-	select {
-	case <-se.stopC:
-	default:
-		close(se.stopC)
-	}
+	se.stopOnce.Do(func() {
+		if se.cancel != nil {
+			se.cancel()
+		}
+	})
+	se.wg.Wait()
 }
 
 func (se *SyncEngine) schedulerLoop() {
+	defer se.wg.Done()
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-se.stopC:
+		case <-se.ctx.Done():
 			return
 		case <-ticker.C:
 			tasks := se.store.ListSyncTasks()
 			for _, t := range tasks {
 				if t.IntervalMinutes > 0 && time.Since(t.LastRunAt) >= time.Duration(t.IntervalMinutes)*time.Minute {
+					se.wg.Add(1)
 					go func(task SyncTask) {
-						_, _ = se.Execute(context.Background(), task, false)
+						defer se.wg.Done()
+						_, _ = se.Execute(se.ctx, task, false)
 					}(t)
 				}
 			}
 		}
 	}
+}
+
+func walkRemoteSafe(
+	ctx context.Context,
+	drv drivers.Driver,
+	dir string,
+	remoteBase string,
+	depth int,
+	visited map[string]struct{},
+	out map[string]drivers.FileEntry,
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if depth > maxSyncWalkDepth {
+		return fmt.Errorf("remote directory depth exceeded (%d): %s", maxSyncWalkDepth, dir)
+	}
+	if _, seen := visited[dir]; seen {
+		return nil
+	}
+	visited[dir] = struct{}{}
+
+	entries, err := drv.List(ctx, dir)
+	if err != nil {
+		// First-time sync to a not-yet-created remote root directory is normal
+		if dir == remoteBase && errors.Is(err, drivers.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("list remote %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if e.IsDir {
+			if err := walkRemoteSafe(ctx, drv, e.Path, remoteBase, depth+1, visited, out); err != nil {
+				return err
+			}
+			continue
+		}
+		rel := strings.TrimPrefix(e.Path, remoteBase)
+		rel = strings.TrimPrefix(rel, "/")
+		out[rel] = e
+	}
+	return nil
 }
 
 func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (SyncResult, error) {
@@ -126,31 +183,31 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 		}()
 	}
 
-	// Index remote files recursively under remoteBase
+	// Index remote files recursively under remoteBase with cycle/depth/error checks
 	remoteFiles := map[string]drivers.FileEntry{}
-	var walkRemote func(dir string)
-	walkRemote = func(dir string) {
-		entries, err := drv.List(ctx, dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if e.IsDir {
-				walkRemote(e.Path)
-			} else {
-				rel := strings.TrimPrefix(e.Path, remoteBase)
-				rel = strings.TrimPrefix(rel, "/")
-				remoteFiles[rel] = e
-			}
-		}
+	remoteScanErr := walkRemoteSafe(ctx, drv, remoteBase, remoteBase, 0, map[string]struct{}{}, remoteFiles)
+	if remoteScanErr != nil && task.Mode == "mirror" {
+		return SyncResult{}, fmt.Errorf("abort mirror sync due to remote scan error: %w", remoteScanErr)
 	}
-	walkRemote(remoteBase)
 
 	res := SyncResult{DryRun: dryRun, Actions: []SyncAction{}, Logs: []string{}}
+	if remoteScanErr != nil {
+		res.Errors++
+		res.Logs = append(res.Logs, fmt.Sprintf("WARN remote scan: %v", remoteScanErr))
+	}
 	localSeen := map[string]bool{}
+	var localScanErr error
 
 	err = filepath.WalkDir(task.LocalDir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil || d.IsDir() {
+		if werr != nil {
+			if localScanErr == nil {
+				localScanErr = fmt.Errorf("scan local %s: %w", p, werr)
+			}
+			res.Errors++
+			res.Logs = append(res.Logs, fmt.Sprintf("ERROR scan local %s: %v", p, werr))
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -158,12 +215,20 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 		}
 		relFS, err := filepath.Rel(task.LocalDir, p)
 		if err != nil {
+			if localScanErr == nil {
+				localScanErr = err
+			}
 			return nil
 		}
 		rel := filepath.ToSlash(relFS)
 		localSeen[rel] = true
 		fi, err := d.Info()
 		if err != nil {
+			if localScanErr == nil {
+				localScanErr = fmt.Errorf("stat local %s: %w", p, err)
+			}
+			res.Errors++
+			res.Logs = append(res.Logs, fmt.Sprintf("ERROR stat local %s: %v", rel, err))
 			return nil
 		}
 		targetRemote := path.Join(remoteBase, rel)
@@ -206,7 +271,11 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 		case "keep_both":
 			ext := path.Ext(targetRemote)
 			base := strings.TrimSuffix(targetRemote, ext)
-			altRemote := fmt.Sprintf("%s_conflict_%s%s", base, time.Now().Format("20060102_150405"), ext)
+			suffix, rerr := randomHexStrict(3)
+			if rerr != nil {
+				suffix = fmt.Sprintf("%d", time.Now().UnixNano()%1000000)
+			}
+			altRemote := fmt.Sprintf("%s_conflict_%s_%s%s", base, time.Now().Format("20060102_150405"), suffix, ext)
 			res.Actions = append(res.Actions, SyncAction{
 				Action: "keep_both", LocalPath: p, RemotePath: altRemote, Size: fi.Size(), Reason: "conflict: keep both",
 			})
@@ -243,9 +312,18 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 		return res, err
 	}
 
-	// Mirror mode: remove remote files not present locally
+	// Mirror mode: remove remote files not present locally — ONLY when both local & remote scans succeeded
 	if task.Mode == "mirror" {
+		if remoteScanErr != nil {
+			return res, fmt.Errorf("abort mirror delete due to remote scan error: %w", remoteScanErr)
+		}
+		if localScanErr != nil {
+			return res, fmt.Errorf("abort mirror delete due to local scan error: %w", localScanErr)
+		}
 		for rel, rem := range remoteFiles {
+			if err := ctx.Err(); err != nil {
+				return res, err
+			}
 			if !localSeen[rel] {
 				res.Actions = append(res.Actions, SyncAction{
 					Action: "delete_remote", RemotePath: rem.Path, Size: rem.Size, Reason: "mirror cleanup",
@@ -266,19 +344,16 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 	}
 
 	if !dryRun && task.ID != "" {
-		task.LastRunAt = time.Now().UTC()
+		status := "ok"
 		if res.Errors > 0 {
-			task.LastStatus = "partial"
-		} else {
-			task.LastStatus = "ok"
+			status = "partial"
 		}
-		task.LastSummary = fmt.Sprintf("上传 %d / 删除 %d / 跳过 %d / 错误 %d", res.Uploaded, res.Deleted, res.Skipped, res.Errors)
-		if len(res.Logs) > 40 {
-			task.LastLogs = res.Logs[:40]
-		} else {
-			task.LastLogs = res.Logs
+		summary := fmt.Sprintf("上传 %d / 删除 %d / 跳过 %d / 错误 %d", res.Uploaded, res.Deleted, res.Skipped, res.Errors)
+		logs := res.Logs
+		if len(logs) > 40 {
+			logs = logs[:40]
 		}
-		_, _ = se.store.UpsertSyncTask(task)
+		_ = se.store.UpdateSyncTaskRun(task.ID, time.Now().UTC(), status, summary, logs)
 	}
 	return res, nil
 }

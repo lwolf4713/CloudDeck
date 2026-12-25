@@ -449,7 +449,7 @@
         <div id="br-preview" class="hash-box" style="margin-top:12px;max-height:180px;overflow:auto;"></div>
       `,
       footer: `
-        <button class="btn btn-tonal" onclick="window.__closeModal()">取消</button>
+        <button class="btn btn-tonal" data-close-modal="1">取消</button>
         <button class="btn btn-primary" id="br-apply">执行重命名</button>
       `,
     });
@@ -576,7 +576,7 @@
         <p style="font-size:12px;color:var(--text-3);margin-top:8px;">安全保护：自动拦截本机与内网元数据地址 (SSRF 防护)，抓取完成后将通过传输队列写入目标网盘。</p>
       `,
       footer: `
-        <button class="btn btn-tonal" onclick="window.__closeModal()">取消</button>
+        <button class="btn btn-tonal" data-close-modal="1">取消</button>
         <button class="btn btn-primary" id="ru-go">开始抓取</button>
       `,
     });

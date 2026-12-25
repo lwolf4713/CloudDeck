@@ -97,7 +97,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          name: CloudDeck v1.1
+          name: CloudDeck ${{ github.ref_name }}
           body_path: CHANGELOG.md
           files: |
             dist/CloudDeck-win64.exe

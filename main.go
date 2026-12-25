@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -46,7 +47,11 @@ func main() {
 	}
 	startupLog("store initialized at " + store.DataDir())
 
-	authToken := randomHex(24)
+	authToken, err := randomHexStrict(24)
+	if err != nil {
+		showFatal("安全随机数生成失败：" + err.Error())
+		return
+	}
 	srv := NewServer(store, authToken)
 	defer srv.Close()
 
@@ -61,8 +66,9 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
-	url := fmt.Sprintf("http://%s/", ln.Addr().String())
-	startupLog("HTTP server bound at " + url)
+	boundURL := fmt.Sprintf("http://%s/", ln.Addr().String())
+	srv.SetBaseURL(strings.TrimRight(boundURL, "/"))
+	startupLog("HTTP server bound at " + boundURL)
 
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -71,12 +77,12 @@ func main() {
 	}()
 
 	if *serverMode {
-		log.Printf("CloudDeck v%s listening on %s", AppVersion, url)
+		log.Printf("CloudDeck v%s listening on %s", AppVersion, boundURL)
 		sigC := make(chan os.Signal, 1)
 		signal.Notify(sigC, syscall.SIGINT, syscall.SIGTERM)
 		<-sigC
 	} else {
-		runDesktopUI(url, store)
+		runDesktopUI(boundURL, store)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

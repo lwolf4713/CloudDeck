@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,29 +23,34 @@ import (
 )
 
 const (
-	vaultPBKDF2Iter = 200000
-	vaultKeyLen     = 32
+	vaultPBKDF2IterLegacy = 200000
+	vaultPBKDF2Iter       = 600000
+	vaultKeyLen           = 32
+	maxVaultFileBytes     = 256 << 20
 )
 
 var (
-	ErrVaultNotInit  = errors.New("vault not initialized")
-	ErrVaultLocked   = errors.New("vault is locked")
-	ErrWrongPassword = errors.New("incorrect vault passphrase")
+	ErrVaultNotInit      = errors.New("vault not initialized")
+	ErrVaultLocked       = errors.New("vault is locked")
+	ErrWrongPassword     = errors.New("incorrect vault passphrase")
+	ErrVaultFileTooLarge = errors.New("file exceeds vault limit (256 MiB)")
+	ErrVaultCorrupted    = errors.New("vault index corrupted")
 )
 
 type VaultItem struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Size      int64     `json:"size"`
-	MimeType  string    `json:"mimeType"`
-	AddedAt   time.Time `json:"addedAt"`
-	SHA256    string    `json:"sha256"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	MimeType string    `json:"mimeType"`
+	AddedAt  time.Time `json:"addedAt"`
+	SHA256   string    `json:"sha256"`
 }
 
 type vaultHeader struct {
 	Salt       string `json:"salt"`
 	CheckNonce string `json:"checkNonce"`
 	CheckCT    string `json:"checkCt"`
+	Iterations int    `json:"iterations,omitempty"`
 	CreatedAt  string `json:"createdAt"`
 }
 
@@ -140,25 +146,33 @@ func (v *VaultManager) Init(passphrase string) error {
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
-		return err
+		return fmt.Errorf("csprng read failed: %w", err)
 	}
 	key := pbkdf2.Key([]byte(passphrase), salt, vaultPBKDF2Iter, vaultKeyLen, sha256.New)
 	nonce, ct, err := aesGCMEncrypt(key, []byte("CLOUDDECK_VAULT_OK_V1"))
 	if err != nil {
+		wipeBytes(key)
 		return err
 	}
 	hdr := vaultHeader{
 		Salt:       base64.StdEncoding.EncodeToString(salt),
 		CheckNonce: base64.StdEncoding.EncodeToString(nonce),
 		CheckCT:    base64.StdEncoding.EncodeToString(ct),
+		Iterations: vaultPBKDF2Iter,
 		CreatedAt:  time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := atomicWriteJSON(v.headerPath(), hdr, 0o600); err != nil {
+		wipeBytes(key)
 		return err
 	}
 	v.key = key
 	v.lastActivity = time.Now()
-	return v.saveIndexLocked([]VaultItem{})
+	if err := v.saveIndexLocked([]VaultItem{}); err != nil {
+		wipeBytes(v.key)
+		v.key = nil
+		return err
+	}
+	return nil
 }
 
 func (v *VaultManager) Unlock(passphrase string) error {
@@ -166,7 +180,7 @@ func (v *VaultManager) Unlock(passphrase string) error {
 	defer v.mu.Unlock()
 	raw, err := os.ReadFile(v.headerPath())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return ErrVaultNotInit
 		}
 		return err
@@ -187,7 +201,11 @@ func (v *VaultManager) Unlock(passphrase string) error {
 	if err != nil {
 		return err
 	}
-	key := pbkdf2.Key([]byte(passphrase), salt, vaultPBKDF2Iter, vaultKeyLen, sha256.New)
+	iters := hdr.Iterations
+	if iters <= 0 {
+		iters = vaultPBKDF2IterLegacy
+	}
+	key := pbkdf2.Key([]byte(passphrase), salt, iters, vaultKeyLen, sha256.New)
 	plain, err := aesGCMDecrypt(key, nonce, ct)
 	if err != nil || string(plain) != "CLOUDDECK_VAULT_OK_V1" {
 		wipeBytes(key)
@@ -213,21 +231,21 @@ func (v *VaultManager) loadIndexLocked() ([]VaultItem, error) {
 	}
 	raw, err := os.ReadFile(v.indexPath())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return []VaultItem{}, nil
 		}
 		return nil, err
 	}
 	if len(raw) < 12 {
-		return []VaultItem{}, nil
+		return nil, fmt.Errorf("%w: file too short (%d bytes)", ErrVaultCorrupted, len(raw))
 	}
 	plain, err := aesGCMDecrypt(v.key, raw[:12], raw[12:])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrVaultCorrupted, err)
 	}
 	var items []VaultItem
 	if err := json.Unmarshal(plain, &items); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrVaultCorrupted, err)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].AddedAt.After(items[j].AddedAt) })
 	return items, nil
@@ -243,11 +261,7 @@ func (v *VaultManager) saveIndexLocked(items []VaultItem) error {
 		return err
 	}
 	out := append(nonce, ct...)
-	tmp := v.indexPath() + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, v.indexPath())
+	return atomicWriteFile(v.indexPath(), out, 0o600)
 }
 
 func (v *VaultManager) ListFiles() ([]VaultItem, error) {
@@ -269,21 +283,32 @@ func (v *VaultManager) StoreFile(name, mimeType string, r io.Reader) (VaultItem,
 		return VaultItem{}, ErrVaultLocked
 	}
 	v.lastActivity = time.Now()
-	plain, err := io.ReadAll(io.LimitReader(r, 256<<20))
+	// Read up to maxVaultFileBytes+1 to detect oversize cleanly (never silently truncate)
+	plain, err := io.ReadAll(io.LimitReader(r, maxVaultFileBytes+1))
+	if err != nil {
+		return VaultItem{}, err
+	}
+	if int64(len(plain)) > maxVaultFileBytes {
+		return VaultItem{}, ErrVaultFileTooLarge
+	}
+	items, err := v.loadIndexLocked()
+	if err != nil {
+		return VaultItem{}, err
+	}
+	id, err := randomHexStrict(8)
 	if err != nil {
 		return VaultItem{}, err
 	}
 	sum := sha256.Sum256(plain)
-	nonce, ct, err := aesGCMEncrypt(v.key, plain)
+	blob, err := aesGCMEncryptAAD(v.key, plain, []byte(id))
 	if err != nil {
 		return VaultItem{}, err
 	}
 	if err := os.MkdirAll(filepath.Join(v.dir, "blobs"), 0o700); err != nil {
 		return VaultItem{}, err
 	}
-	id := randomHex(8)
-	blob := append(nonce, ct...)
-	if err := os.WriteFile(v.blobPath(id), blob, 0o600); err != nil {
+	blobFile := v.blobPath(id)
+	if err := atomicWriteFile(blobFile, blob, 0o600); err != nil {
 		return VaultItem{}, err
 	}
 	item := VaultItem{
@@ -294,12 +319,9 @@ func (v *VaultManager) StoreFile(name, mimeType string, r io.Reader) (VaultItem,
 		AddedAt:  time.Now().UTC(),
 		SHA256:   hex.EncodeToString(sum[:]),
 	}
-	items, err := v.loadIndexLocked()
-	if err != nil {
-		return VaultItem{}, err
-	}
 	items = append(items, item)
 	if err := v.saveIndexLocked(items); err != nil {
+		_ = os.Remove(blobFile)
 		return VaultItem{}, err
 	}
 	return item, nil
@@ -332,11 +354,16 @@ func (v *VaultManager) OpenFile(id string) (VaultItem, []byte, error) {
 		return VaultItem{}, nil, err
 	}
 	if len(raw) < 12 {
-		return VaultItem{}, nil, errors.New("corrupt vault blob")
+		return VaultItem{}, nil, fmt.Errorf("%w: corrupt vault blob", ErrVaultCorrupted)
 	}
-	plain, err := aesGCMDecrypt(v.key, raw[:12], raw[12:])
+	// Prefer AAD-bound decryption; fall back to nil AAD for legacy v1.0/v1.1 blobs
+	plain, err := aesGCMDecryptAAD(v.key, raw[:12], raw[12:], []byte(id))
 	if err != nil {
-		return VaultItem{}, nil, err
+		var legacyErr error
+		plain, legacyErr = aesGCMDecrypt(v.key, raw[:12], raw[12:])
+		if legacyErr != nil {
+			return VaultItem{}, nil, err
+		}
 	}
 	return *found, plain, nil
 }
@@ -354,14 +381,23 @@ func (v *VaultManager) DeleteFile(id string) error {
 		return err
 	}
 	next := make([]VaultItem, 0, len(items))
+	found := false
 	for _, it := range items {
 		if it.ID == id {
-			_ = os.Remove(v.blobPath(id))
+			found = true
 			continue
 		}
 		next = append(next, it)
 	}
-	return v.saveIndexLocked(next)
+	if !found {
+		return os.ErrNotExist
+	}
+	// Persist updated index FIRST; only remove blob after index update succeeds
+	if err := v.saveIndexLocked(next); err != nil {
+		return err
+	}
+	_ = os.Remove(v.blobPath(id))
+	return nil
 }
 
 func aesGCMEncrypt(key, plaintext []byte) (nonce, ciphertext []byte, err error) {
@@ -375,13 +411,17 @@ func aesGCMEncrypt(key, plaintext []byte) (nonce, ciphertext []byte, err error) 
 	}
 	nonce = make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("csprng read failed: %w", err)
 	}
 	ct := gcm.Seal(nil, nonce, plaintext, nil)
 	return nonce, ct, nil
 }
 
 func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
+	return aesGCMDecryptAAD(key, nonce, ciphertext, nil)
+}
+
+func aesGCMEncryptAAD(key, plaintext, aad []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -390,32 +430,39 @@ func aesGCMDecrypt(key, nonce, ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, nonce, ciphertext, nil)
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("csprng read failed: %w", err)
+	}
+	return gcm.Seal(nonce, nonce, plaintext, aad), nil
+}
+
+func aesGCMDecryptAAD(key, nonce, ciphertext, aad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, nonce, ciphertext, aad)
+}
+
+func randomHexStrict(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("csprng read failed: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func randomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-// Machine-local credential sealing for saved drive secrets (vault.enc).
-func loadOrCreateMasterKey(dataDir string) ([]byte, error) {
-	p := filepath.Join(dataDir, "master.key")
-	if b, err := os.ReadFile(p); err == nil && len(b) == 32 {
-		return b, nil
+	s, err := randomHexStrict(n)
+	if err != nil {
+		panic(err)
 	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return nil, err
-	}
-	key := make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(p, key, 0o600); err != nil {
-		return nil, err
-	}
-	return key, nil
+	return s
 }
 
 func sealJSON(key []byte, v any) ([]byte, error) {

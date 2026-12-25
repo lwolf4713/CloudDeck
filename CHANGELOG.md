@@ -4,6 +4,31 @@
 
 版本号采用两位编号（如 `v1.1`），不再追加末尾的 `.0`。
 
+## [v1.2] - 2026-12-25
+
+### 安全与数据可靠性修复（P0）
+- **文件夹同步防误删（`sync.go`）**：`mirror` 模式下本地或远端目录扫描出现任何错误时立即中止删除阶段，杜绝网络抖动或权限异常导致的远端文件误删；远端遍历新增环路检测、深度上限（32 层）与 `ctx` 取消检查。
+- **加密保险箱加固（`vault.go` / `masterkey_windows.go`）**：
+  - 修复损坏或截断的 `index.enc` 返回空列表导致静默覆盖的缺陷，改为明确返回 `ErrVaultCorrupted`。
+  - 取消 256 MiB 静默截断，超限文件明确返回 `413` 超限错误。
+  - Windows 主密钥 `master.key` 升级为 **DPAPI（`CryptProtectData` / `CryptUnprotectData`）** 加密落盘，并平滑兼容迁移旧版明文密钥。
+  - 密文块绑定 itemID **AAD** 防篡改互换，新保险箱 PBKDF2 迭代提升至 600,000 次（向后兼容旧版 200,000 次），所有随机数生成严格检查 `crypto/rand` 错误。
+- **本地 API 安全边界（`api.go`）**：
+  - `checkAuth` 空令牌改为 **Fail-Closed**（默认拒绝）。
+  - 新增本地 `Host` 白名单（`127.0.0.1` / `localhost` / `::1`，防御 DNS Rebinding）与写操作 `Origin` / `Sec-Fetch-Site` 校验。
+  - 新增严格 **CSP**（`script-src 'self'`）并完成前端内联事件处理器全量委托化改造；对 HTML / SVG / XML 等风险内联文件强制 `Content-Security-Policy: sandbox` 与 `attachment` 下载头。
+- **配置持久化防覆盖（`store.go`）**：`NewStore` / `load` 不再吞掉 `state.json` 或 `vault.enc` 的读取、解析或解密错误，避免损坏时被默认空配置覆盖。
+- **115 开放平台驱动完善（`drivers/open115.go`）**：补齐 `List` / `Search` / `ListTrash` 循环分页；修复搜索结果 `pathToID` / `pathToPick` 映射以便直接重命名与下载；`Hash()` 优先复用 115 返回的 `sha1` 避免全量下载；明确区分移入回收站与永久删除语义，并对不支持的上传 / 远程抓取给出清晰提示。
+
+### 并发稳定性与体验优化（P1 / P2）
+- **传输中心（`transfer.go`）**：`Retry` 增加终态校验防止并发重入；`UpdateLimits` 改用 `sync.Mutex + sync.Cond` 动态信号量；`runDownload` 校验 `f.Close()` 并在重命名失败时自动清理 `.part` 临时文件。
+- **同步引擎（`sync.go`）**：`Stop()` 改用 `sync.Once + context.WithCancel + sync.WaitGroup`；任务结束仅定向更新运行状态，不再用旧快照覆盖并发修改或复活已删除任务；`keep_both` 冲突后缀加入随机串防同秒覆盖。
+- **原子落盘（`store.go`）**：统一封装 `atomicWriteFile`（唯一临时文件 + 权限 + `fsync` + 原子重命名 + 失败清理），所有写入先落盘再提交内存（失败自动回滚），`SetFileTags` 深拷贝切片。
+- **API 健壮性（`api.go`）**：全部写/删/导出接口严格限定 HTTP Method；`?token=` 仅限只读媒体流接口；`.m3u` 导出改用服务端绑定地址与 24 小时只读短效流令牌（不泄露主令牌）；修复空驱动列表 `[0]` 越界、上传临时文件泄漏与 multipart 清理；支持 `bytes=-N` 后缀 Range；拒绝重命名为 `.` / `..`；保险箱错误码按类型精准返回 `400/401/404/413/423/500`。
+- **字幕中文编码自动转换（`tools_v11.go`）**：自动检测并转换 **GBK / GB18030 / Big5 / UTF-16 LE/BE** 字幕为 UTF-8 WebVTT。
+- **效率工具与 Windows 启动器（`tools_v11.go` / `gui_windows.go`）**：`cleanAds` 保留 `(2024)` / `(1999)` 年份与 `(Director's Cut)` 等版本词；批量重命名改为逐项汇总成功与失败；海报墙子目录探测增加并发上限（4）与 30 秒短缓存；修复单实例互斥锁句柄泄漏、日志 URL 脱敏、用户独立临时目录与 `ShellExecuteW` Scheme 校验。
+- **安装包优化**：`CloudDeck.iss` 升级为 `x64compatible`（消除 Inno Setup 6.7+ 架构弃用警告），README 明确当前支持范围说明。
+
 ## [v1.1] - 2026-12-25
 
 ### 修复

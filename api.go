@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,7 +27,7 @@ import (
 //go:embed web/*
 var webFS embed.FS
 
-const AppVersion = "1.1"
+const AppVersion = "1.2"
 
 type EnrichedFileEntry struct {
 	drivers.FileEntry
@@ -35,26 +37,97 @@ type EnrichedFileEntry struct {
 }
 
 type Server struct {
-	store     *Store
-	vault     *VaultManager
-	transfers *TransferManager
-	syncEng   *SyncEngine
-	authToken string
-	mu        sync.RWMutex
-	drvCache  map[string]drivers.Driver
+	store        *Store
+	vault        *VaultManager
+	transfers    *TransferManager
+	syncEng      *SyncEngine
+	authToken    string
+	baseURL      string
+	mu           sync.RWMutex
+	drvCache     map[string]drivers.Driver
+	streamTokens map[string]time.Time
 }
 
 func NewServer(store *Store, authToken string) *Server {
 	st := store.GetSettings()
 	s := &Server{
-		store:     store,
-		vault:     NewVaultManager(store.DataDir(), st.AutoLockMinutes),
-		authToken: authToken,
-		drvCache:  map[string]drivers.Driver{},
+		store:        store,
+		vault:        NewVaultManager(store.DataDir(), st.AutoLockMinutes),
+		authToken:    authToken,
+		drvCache:     map[string]drivers.Driver{},
+		streamTokens: map[string]time.Time{},
 	}
 	s.transfers = NewTransferManager(store, s.getDriver)
 	s.syncEng = NewSyncEngine(store, s.getDriver)
 	return s
+}
+
+func (s *Server) SetBaseURL(raw string) {
+	s.mu.Lock()
+	s.baseURL = strings.TrimRight(strings.TrimSpace(raw), "/")
+	s.mu.Unlock()
+}
+
+func (s *Server) effectiveBaseURL(r *http.Request) string {
+	s.mu.RLock()
+	b := s.baseURL
+	s.mu.RUnlock()
+	if b != "" {
+		return b
+	}
+	if isAllowedLocalHost(r.Host) {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		return scheme + "://" + r.Host
+	}
+	return "http://127.0.0.1"
+}
+
+// issueStreamToken mints a 24h read-only token scoped strictly to media stream endpoints
+// so exported M3U playlists never leak the master authToken.
+func (s *Server) issueStreamToken() string {
+	tok, err := randomHexStrict(24)
+	if err != nil {
+		return ""
+	}
+	now := time.Now()
+	s.mu.Lock()
+	for k, exp := range s.streamTokens {
+		if now.After(exp) {
+			delete(s.streamTokens, k)
+		}
+	}
+	s.streamTokens[tok] = now.Add(24 * time.Hour)
+	s.mu.Unlock()
+	return tok
+}
+
+func (s *Server) isValidStreamToken(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	now := time.Now()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for k, exp := range s.streamTokens {
+		if now.Before(exp) && subtle.ConstantTimeCompare([]byte(tok), []byte(k)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) resolveDefaultDriveID(driveID string) (string, error) {
+	if driveID != "" {
+		return driveID, nil
+	}
+	drives := s.store.ListDrives(true)
+	if len(drives) == 0 {
+		return "", errors.New("没有可用的网盘驱动")
+	}
+	return drives[0].ID, nil
 }
 
 func (s *Server) Close() {
@@ -105,6 +178,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		setSecurityHeaders(w)
+		if !isAllowedLocalHost(r.Host) {
+			http.Error(w, "forbidden host", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path == "/" || r.URL.Path == "/index.html" {
 			raw, err := fs.ReadFile(sub, "index.html")
 			if err != nil {
@@ -123,6 +200,10 @@ func (s *Server) Handler() http.Handler {
 	api := func(pattern string, h http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			setSecurityHeaders(w)
+			if !s.checkOriginAndHost(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden host or origin"})
+				return
+			}
 			if !s.checkAuth(r) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
@@ -131,78 +212,171 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 
-	api("/api/bootstrap", s.handleBootstrap)
+	api("/api/bootstrap", requireMethod(http.MethodGet, s.handleBootstrap))
 	api("/api/drives", s.handleDrives)
-	api("/api/drives/test", s.handleDriveTest)
+	api("/api/drives/test", requireMethod(http.MethodPost, s.handleDriveTest))
 	api("/api/drives/", s.handleDriveItem)
-	api("/api/open115/device-code", s.handleOpen115DeviceCode)
-	api("/api/open115/exchange-token", s.handleOpen115ExchangeToken)
+	api("/api/open115/device-code", requireMethod(http.MethodPost, s.handleOpen115DeviceCode))
+	api("/api/open115/exchange-token", requireMethod(http.MethodPost, s.handleOpen115ExchangeToken))
 
-	api("/api/files", s.handleFiles)
-	api("/api/photos", s.handlePhotos)
-	api("/api/files/mkdir", s.handleMkdir)
-	api("/api/files/rename", s.handleRename)
-	api("/api/files/move", s.handleMove)
-	api("/api/files/copy", s.handleCopy)
-	api("/api/files/delete", s.handleDelete)
-	api("/api/files/batch-rename", s.handleBatchRename)
-	api("/api/files/upload", s.handleUpload)
-	api("/api/files/hash", s.handleHash)
-	api("/api/files/star", s.handleStar)
-	api("/api/files/tags", s.handleFileTags)
+	api("/api/files", requireMethod(http.MethodGet, s.handleFiles))
+	api("/api/photos", requireMethod(http.MethodGet, s.handlePhotos))
+	api("/api/files/mkdir", requireMethod(http.MethodPost, s.handleMkdir))
+	api("/api/files/rename", requireMethod(http.MethodPost, s.handleRename))
+	api("/api/files/move", requireMethod(http.MethodPost, s.handleMove))
+	api("/api/files/copy", requireMethod(http.MethodPost, s.handleCopy))
+	api("/api/files/delete", requireMethod(http.MethodPost, s.handleDelete))
+	api("/api/files/batch-rename", requireMethod(http.MethodPost, s.handleBatchRename))
+	api("/api/files/upload", requireMethod(http.MethodPost, s.handleUpload))
+	api("/api/files/hash", requireMethod(http.MethodGet, s.handleHash))
+	api("/api/files/star", requireMethod(http.MethodPost, s.handleStar))
+	api("/api/files/tags", requireMethod(http.MethodPost, s.handleFileTags))
 
 	api("/api/tags", s.handleTags)
-	api("/api/tags/", s.handleTagDelete)
+	api("/api/tags/", requireMethod(http.MethodDelete, s.handleTagDelete))
 
-	api("/api/stream", s.handleStream)
-	api("/api/thumb", s.handleThumb)
+	api("/api/stream", requireMethods([]string{http.MethodGet, http.MethodHead}, s.handleStream))
+	api("/api/thumb", requireMethods([]string{http.MethodGet, http.MethodHead}, s.handleThumb))
 
-	api("/api/trash", s.handleTrashList)
-	api("/api/trash/restore", s.handleTrashRestore)
-	api("/api/trash/delete", s.handleTrashDelete)
-	api("/api/trash/empty", s.handleTrashEmpty)
+	api("/api/trash", requireMethod(http.MethodGet, s.handleTrashList))
+	api("/api/trash/restore", requireMethod(http.MethodPost, s.handleTrashRestore))
+	api("/api/trash/delete", requireMethod(http.MethodPost, s.handleTrashDelete))
+	api("/api/trash/empty", requireMethod(http.MethodPost, s.handleTrashEmpty))
 
-	api("/api/transfers", s.handleTransfers)
-	api("/api/transfers/download", s.handleTransferDownload)
-	api("/api/transfers/history", s.handleTransferHistory)
-	api("/api/transfers/", s.handleTransferAction)
+	api("/api/transfers", requireMethod(http.MethodGet, s.handleTransfers))
+	api("/api/transfers/download", requireMethod(http.MethodPost, s.handleTransferDownload))
+	api("/api/transfers/history", requireMethod(http.MethodDelete, s.handleTransferHistory))
+	api("/api/transfers/", requireMethod(http.MethodPost, s.handleTransferAction))
 
 	api("/api/sync/tasks", s.handleSyncTasks)
-	api("/api/sync/tasks/", s.handleSyncTaskDelete)
-	api("/api/sync/dry-run", s.handleSyncDryRun)
-	api("/api/sync/run", s.handleSyncRun)
+	api("/api/sync/tasks/", requireMethod(http.MethodDelete, s.handleSyncTaskDelete))
+	api("/api/sync/dry-run", requireMethod(http.MethodPost, s.handleSyncDryRun))
+	api("/api/sync/run", requireMethod(http.MethodPost, s.handleSyncRun))
 
-	api("/api/vault/status", s.handleVaultStatus)
-	api("/api/vault/init", s.handleVaultInit)
-	api("/api/vault/unlock", s.handleVaultUnlock)
-	api("/api/vault/lock", s.handleVaultLock)
-	api("/api/vault/files", s.handleVaultFiles)
-	api("/api/vault/upload", s.handleVaultUpload)
-	api("/api/vault/file/", s.handleVaultFile)
+	api("/api/vault/status", requireMethod(http.MethodGet, s.handleVaultStatus))
+	api("/api/vault/init", requireMethod(http.MethodPost, s.handleVaultInit))
+	api("/api/vault/unlock", requireMethod(http.MethodPost, s.handleVaultUnlock))
+	api("/api/vault/lock", requireMethod(http.MethodPost, s.handleVaultLock))
+	api("/api/vault/files", requireMethod(http.MethodGet, s.handleVaultFiles))
+	api("/api/vault/upload", requireMethod(http.MethodPost, s.handleVaultUpload))
+	api("/api/vault/file/", requireMethods([]string{http.MethodGet, http.MethodHead, http.MethodDelete}, s.handleVaultFile))
 
-	api("/api/tree", s.handleTree)
-	api("/api/tools/duplicates", s.handleDuplicates)
-	api("/api/tools/storage", s.handleStorageAnalyze)
-	api("/api/tools/clean-empty", s.handleCleanEmpty)
-	api("/api/tools/flatten", s.handleFlatten)
-	api("/api/subtitles", s.handleSubtitlesList)
-	api("/api/subtitle/vtt", s.handleSubtitleVTT)
-	api("/api/transfers/remote-url", s.handleRemoteURL)
-	api("/api/export", s.handleExport)
+	api("/api/tree", requireMethod(http.MethodGet, s.handleTree))
+	api("/api/tools/duplicates", requireMethod(http.MethodGet, s.handleDuplicates))
+	api("/api/tools/storage", requireMethod(http.MethodGet, s.handleStorageAnalyze))
+	api("/api/tools/clean-empty", requireMethod(http.MethodPost, s.handleCleanEmpty))
+	api("/api/tools/flatten", requireMethod(http.MethodPost, s.handleFlatten))
+	api("/api/subtitles", requireMethod(http.MethodGet, s.handleSubtitlesList))
+	api("/api/subtitle/vtt", requireMethods([]string{http.MethodGet, http.MethodHead}, s.handleSubtitleVTT))
+	api("/api/transfers/remote-url", requireMethod(http.MethodPost, s.handleRemoteURL))
+	api("/api/export", requireMethod(http.MethodPost, s.handleExport))
 	api("/api/settings", s.handleSettings)
 
 	return mux
+}
+
+func requireMethod(method string, h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+			return
+		}
+		h(w, r)
+	}
+}
+
+func requireMethods(methods []string, h http.HandlerFunc) http.HandlerFunc {
+	allow := strings.Join(methods, ", ")
+	return func(w http.ResponseWriter, r *http.Request) {
+		for _, m := range methods {
+			if r.Method == m {
+				h(w, r)
+				return
+			}
+		}
+		w.Header().Set("Allow", allow)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+func isAllowedLocalHost(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	if h, _, err := net.SplitHostPort(hostHeader); err == nil {
+		host = h
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) checkOriginAndHost(r *http.Request) bool {
+	if !isAllowedLocalHost(r.Host) {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+		if sfs := r.Header.Get("Sec-Fetch-Site"); sfs != "" && sfs != "same-origin" && sfs != "none" {
+			return false
+		}
+		if origin := r.Header.Get("Origin"); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || !isAllowedLocalHost(u.Host) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isQueryTokenAllowed(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	switch r.URL.Path {
+	case "/api/stream", "/api/thumb", "/api/subtitle/vtt":
+		return true
+	default:
+		return false
+	}
 }
 
 func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+			"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "+
+			"frame-ancestors 'self'; base-uri 'self'")
+}
+
+func applyUserFileSafetyHeaders(w http.ResponseWriter, mime string, forceDownload bool, filename string) {
+	lower := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	dangerous := lower == "text/html" ||
+		lower == "application/xhtml+xml" ||
+		lower == "image/svg+xml" ||
+		strings.Contains(lower, "xml")
+	if forceDownload || dangerous {
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		if filename != "" {
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+		} else {
+			w.Header().Set("Content-Disposition", "attachment")
+		}
+	}
 }
 
 func (s *Server) checkAuth(r *http.Request) bool {
 	if s.authToken == "" {
-		return true
+		// Fail-Closed: never allow unauthenticated access when authToken is empty
+		return false
 	}
 	hdr := r.Header.Get("Authorization")
 	if strings.HasPrefix(hdr, "Bearer ") {
@@ -211,9 +385,14 @@ func (s *Server) checkAuth(r *http.Request) bool {
 			return true
 		}
 	}
-	if q := r.URL.Query().Get("token"); q != "" {
-		if subtle.ConstantTimeCompare([]byte(q), []byte(s.authToken)) == 1 {
-			return true
+	if isQueryTokenAllowed(r) {
+		if q := r.URL.Query().Get("token"); q != "" {
+			if subtle.ConstantTimeCompare([]byte(q), []byte(s.authToken)) == 1 {
+				return true
+			}
+			if s.isValidStreamToken(q) {
+				return true
+			}
 		}
 	}
 	return false
@@ -410,8 +589,10 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-	if driveID == "" {
-		driveID = s.store.ListDrives(true)[0].ID
+	driveID, err = s.resolveDefaultDriveID(driveID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	vpath := r.URL.Query().Get("path")
 	if vpath == "" {
@@ -503,8 +684,10 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-	if driveID == "" {
-		driveID = s.store.ListDrives(true)[0].ID
+	driveID, err = s.resolveDefaultDriveID(driveID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	raw, err := drv.Search(r.Context(), "", "image")
 	if err != nil {
@@ -577,8 +760,9 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if strings.ContainsAny(body.NewName, "/\\") || strings.TrimSpace(body.NewName) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid newName"})
+	trimmed := strings.TrimSpace(body.NewName)
+	if trimmed == "" || trimmed == "." || trimmed == ".." || strings.ContainsAny(body.NewName, "/\\") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "非法文件名"})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
@@ -692,27 +876,51 @@ func (s *Server) handleBatchRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	succeeded := make([]BatchRenameDiff, 0, len(diffs))
+	failed := make([]BatchRenameFailure, 0)
 	for _, d := range diffs {
-		if d.NewPath != d.OldPath {
-			if err := drv.Rename(r.Context(), d.OldPath, d.NewPath); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-				return
-			}
+		if d.NewPath == d.OldPath {
+			continue
 		}
+		if err := drv.Rename(r.Context(), d.OldPath, d.NewPath); err != nil {
+			failed = append(failed, BatchRenameFailure{
+				OldPath: d.OldPath,
+				NewPath: d.NewPath,
+				Error:   err.Error(),
+			})
+			continue
+		}
+		succeeded = append(succeeded, d)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "renamed": diffs})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             len(failed) == 0,
+		"renamed":        succeeded,
+		"failed":         failed,
+		"succeededCount": len(succeeded),
+		"failedCount":    len(failed),
+	})
 }
 
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
-		return
-	}
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	driveID := r.FormValue("driveId")
+	if resolved, err := s.resolveDefaultDriveID(driveID); err == nil {
+		driveID = resolved
+	}
+	if cfg, ok := s.store.GetDrive(driveID); ok && cfg.Type == "open115" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "当前 115 开放平台直连驱动暂不支持上传（需要官方开发者 upload_token 分片上传权限）；请改用 OpenList WebDAV 挂载或 115 官方客户端",
+		})
+		return
+	}
 	targetDir := r.FormValue("path")
 	if targetDir == "" {
 		targetDir = "/"
@@ -728,31 +936,43 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stagedDir := filepath.Join(s.store.DataDir(), "staging")
-	_ = os.MkdirAll(stagedDir, 0o700)
+	if err := os.MkdirAll(stagedDir, 0o700); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建暂存目录失败"})
+		return
+	}
 	var records []TransferRecord
 	for _, fh := range files {
 		src, err := fh.Open()
 		if err != nil {
 			continue
 		}
-		tmpPath := filepath.Join(stagedDir, "ul-"+randomHex(6)+"-"+filepath.Base(fh.Filename))
-		dst, err := os.Create(tmpPath)
+		rid, rerr := randomHexStrict(6)
+		if rerr != nil {
+			src.Close()
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": rerr.Error()})
+			return
+		}
+		tmpPath := filepath.Join(stagedDir, "ul-"+rid+"-"+filepath.Base(fh.Filename))
+		dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			src.Close()
 			continue
 		}
-		n, err := io.Copy(dst, src)
-		dst.Close()
+		n, copyErr := io.Copy(dst, src)
+		closeErr := dst.Close()
 		src.Close()
-		if err != nil {
+		if copyErr != nil || closeErr != nil {
 			_ = os.Remove(tmpPath)
 			continue
 		}
 		remotePath := path.Join(targetDir, filepath.Base(fh.Filename))
 		rec, err := s.transfers.EnqueueUpload(driveID, remotePath, tmpPath, n)
-		if err == nil {
-			records = append(records, rec)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
 		}
+		records = append(records, rec)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfers": records})
 }
@@ -772,47 +992,31 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	total := st.Size
-	var start, end int64
-	end = total - 1
 	rangeHdr := r.Header.Get("Range")
-	if rangeHdr != "" && strings.HasPrefix(rangeHdr, "bytes=") && total > 0 {
-		spec := strings.TrimPrefix(rangeHdr, "bytes=")
-		if idx := strings.Index(spec, ","); idx >= 0 {
-			spec = spec[:idx]
-		}
-		parts := strings.SplitN(spec, "-", 2)
-		if len(parts) == 2 {
-			if parts[0] != "" {
-				start, _ = strconv.ParseInt(parts[0], 10, 64)
-			}
-			if parts[1] != "" {
-				if e, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
-					end = e
-				}
-			}
-			if end >= total {
-				end = total - 1
-			}
-			if start < 0 || start > end {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
-				http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
-				return
-			}
-			length := end - start + 1
-			rc, _, mime, err := drv.Open(r.Context(), vpath, start, length)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			defer rc.Close()
-			w.Header().Set("Content-Type", mime)
-			w.Header().Set("Accept-Ranges", "bytes")
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
-			w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = io.Copy(w, rc)
+	if rangeHdr != "" {
+		start, end, ok := parseSingleRange(rangeHdr, total)
+		if !ok {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", total))
+			http.Error(w, "invalid range", http.StatusRequestedRangeNotSatisfiable)
 			return
 		}
+		length := end - start + 1
+		rc, _, mime, err := drv.Open(r.Context(), vpath, start, length)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer rc.Close()
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
+		applyUserFileSafetyHeaders(w, mime, download, st.Name)
+		w.WriteHeader(http.StatusPartialContent)
+		if r.Method != http.MethodHead {
+			_, _ = io.Copy(w, rc)
+		}
+		return
 	}
 	rc, sz, mime, err := drv.Open(r.Context(), vpath, 0, 0)
 	if err != nil {
@@ -825,10 +1029,54 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	if sz > 0 {
 		w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
 	}
-	if download {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", st.Name))
+	applyUserFileSafetyHeaders(w, mime, download, st.Name)
+	if r.Method != http.MethodHead {
+		_, _ = io.Copy(w, rc)
 	}
-	_, _ = io.Copy(w, rc)
+}
+
+func parseSingleRange(rangeHdr string, size int64) (start, end int64, ok bool) {
+	if !strings.HasPrefix(rangeHdr, "bytes=") || size <= 0 {
+		return 0, 0, false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(rangeHdr, "bytes="))
+	if strings.Contains(spec, ",") {
+		return 0, 0, false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	left, right := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+	if left == "" && right == "" {
+		return 0, 0, false
+	}
+	if left == "" {
+		// Suffix byte range: bytes=-N
+		n, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		if n > size {
+			n = size
+		}
+		return size - n, size - 1, true
+	}
+	s, err := strconv.ParseInt(left, 10, 64)
+	if err != nil || s < 0 || s >= size {
+		return 0, 0, false
+	}
+	e := size - 1
+	if right != "" {
+		parsed, err := strconv.ParseInt(right, 10, 64)
+		if err != nil || parsed < s {
+			return 0, 0, false
+		}
+		if parsed < e {
+			e = parsed
+		}
+	}
+	return s, e, true
 }
 
 func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
@@ -852,6 +1100,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 		}
 		defer rc.Close()
 		w.Header().Set("Content-Type", mime)
+		applyUserFileSafetyHeaders(w, mime, false, st.Name)
 		_, _ = io.Copy(w, rc)
 		return
 	}
@@ -1212,10 +1461,27 @@ func (s *Server) handleVaultLock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.vault.Status())
 }
 
+func writeVaultError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrVaultLocked):
+		writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrVaultNotInit):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrWrongPassword):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+	case errors.Is(err, ErrVaultFileTooLarge):
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
+	case errors.Is(err, os.ErrNotExist):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
+}
+
 func (s *Server) handleVaultFiles(w http.ResponseWriter, r *http.Request) {
 	items, err := s.vault.ListFiles()
 	if err != nil {
-		writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+		writeVaultError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -1226,6 +1492,11 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	fh := r.MultipartForm.File["files"]
 	if len(fh) == 0 {
 		fh = r.MultipartForm.File["file"]
@@ -1244,7 +1515,7 @@ func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 		item, err := s.vault.StoreFile(f.Filename, mime, rc)
 		rc.Close()
 		if err != nil {
-			writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+			writeVaultError(w, err)
 			return
 		}
 		added = append(added, item)
@@ -1260,7 +1531,7 @@ func (s *Server) handleVaultFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if err := s.vault.DeleteFile(id); err != nil {
-			writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+			writeVaultError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1268,14 +1539,14 @@ func (s *Server) handleVaultFile(w http.ResponseWriter, r *http.Request) {
 	}
 	item, plain, err := s.vault.OpenFile(id)
 	if err != nil {
-		writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+		writeVaultError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", item.MimeType)
-	if r.URL.Query().Get("download") == "1" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", item.Name))
+	applyUserFileSafetyHeaders(w, item.MimeType, r.URL.Query().Get("download") == "1", item.Name)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(plain)
 	}
-	_, _ = w.Write(plain)
 }
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
@@ -1464,7 +1735,8 @@ func (s *Server) handleSubtitleVTT(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	vtt := ConvertSubtitleToVTT(path.Ext(vpath), string(raw), offsetMs)
+	decoded := DecodeSubtitleBytes(raw)
+	vtt := ConvertSubtitleToVTT(path.Ext(vpath), decoded, offsetMs)
 	w.Header().Set("Content-Type", "text/vtt; charset=utf-8")
 	_, _ = io.WriteString(w, vtt)
 }
@@ -1504,8 +1776,10 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-	if body.DriveID == "" {
-		body.DriveID = s.store.ListDrives(true)[0].ID
+	body.DriveID, err = s.resolveDefaultDriveID(body.DriveID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
 	}
 	var entries []drivers.FileEntry
 	if len(body.Paths) > 0 {
@@ -1521,12 +1795,12 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		}
 		entries, _ = drv.List(r.Context(), p)
 	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+	baseURL := s.effectiveBaseURL(r)
+	streamTok := ""
+	if strings.EqualFold(body.Format, "m3u") {
+		streamTok = s.issueStreamToken()
 	}
-	baseURL := scheme + "://" + r.Host
-	content, ct, fname := ExportFileList(body.Format, baseURL, s.authToken, body.DriveID, entries)
+	content, ct, fname := ExportFileList(body.Format, baseURL, streamTok, body.DriveID, entries)
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 	_, _ = io.WriteString(w, content)

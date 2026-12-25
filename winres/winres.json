@@ -11,7 +11,7 @@
       "0409": {
         "identity": {
           "name": "CloudDeck.Desktop",
-          "version": "1.1.0.0"
+          "version": "1.2.0.0"
         },
         "description": "CloudDeck Multi-Drive Desktop Client",
         "minimum-os": "win10",
@@ -27,18 +27,18 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "1.1.0.0",
-          "product_version": "1.1.0.0"
+          "file_version": "1.2.0.0",
+          "product_version": "1.2.0.0"
         },
         "info": {
           "0409": {
             "CompanyName": "CloudDeck",
             "FileDescription": "CloudDeck (云匣) — 全能网盘桌面端",
-            "FileVersion": "1.1.0.0",
+            "FileVersion": "1.2.0.0",
             "InternalName": "CloudDeck",
             "OriginalFilename": "CloudDeck-win64.exe",
             "ProductName": "CloudDeck · 云匣",
-            "ProductVersion": "1.1"
+            "ProductVersion": "1.2"
           }
         }
       }
