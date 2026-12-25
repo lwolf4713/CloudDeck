@@ -88,7 +88,7 @@ func (s *Server) handleTransferLocation(w http.ResponseWriter, r *http.Request, 
 		if errors.Is(err, os.ErrNotExist) {
 			status = http.StatusNotFound
 		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, status, map[string]string{"error": redactError(err)})
 		return
 	}
 	if action == "reveal" {
@@ -97,7 +97,7 @@ func (s *Server) handleTransferLocation(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if err = s.revealFolder(loc.Directory); err != nil {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf("无法打开本地目录：%v", err)})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": fmt.Sprintf("无法打开本地目录：%s", redactError(err))})
 			return
 		}
 	}

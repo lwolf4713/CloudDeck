@@ -197,6 +197,14 @@ type TransferManager struct {
 	closed    bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
+	onFailure func(TransferRecord)
+}
+
+// SetFailureHook registers a callback invoked (with a redacted error) when a transfer fails.
+func (tm *TransferManager) SetFailureHook(fn func(TransferRecord)) {
+	tm.mu.Lock()
+	tm.onFailure = fn
+	tm.mu.Unlock()
 }
 
 func NewTransferManager(store *Store, getDriver func(string) (drivers.Driver, error)) *TransferManager {
@@ -557,7 +565,7 @@ func (tm *TransferManager) execute(t *activeTransfer, generation uint64) {
 		t.rec.ETASeconds = 0
 	} else if err != nil {
 		t.rec.Status = "failed"
-		t.rec.Error = err.Error()
+		t.rec.Error = RedactSecrets(err.Error())
 		t.rec.SpeedBps = 0
 		t.rec.ETASeconds = 0
 	} else {
@@ -579,7 +587,7 @@ func (tm *TransferManager) execute(t *activeTransfer, generation uint64) {
 		tm.mu.Lock()
 		if err := tm.store.AddTransferHistory(record); err != nil {
 			t.mu.Lock()
-			t.rec.Error = "文件已传输完成，但历史记录保存失败：" + err.Error()
+			t.rec.Error = "文件已传输完成，但历史记录保存失败：" + RedactSecrets(err.Error())
 			t.mu.Unlock()
 		} else {
 			if managed {
@@ -592,7 +600,17 @@ func (tm *TransferManager) execute(t *activeTransfer, generation uint64) {
 		tm.mu.Unlock()
 		return
 	}
+	failed := t.rec.Status == "failed"
+	failedRec := t.rec
 	t.mu.Unlock()
+	if failed {
+		tm.mu.Lock()
+		hook := tm.onFailure
+		tm.mu.Unlock()
+		if hook != nil {
+			hook(failedRec)
+		}
+	}
 }
 
 type progressReader struct {

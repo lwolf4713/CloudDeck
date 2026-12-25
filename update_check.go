@@ -130,7 +130,7 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseIdleConnections()
 	release, e := fetchRelease(r.Context(), c, endpoint)
 	if e != nil {
-		writeJSON(w, 502, map[string]string{"error": e.Error()})
+		writeJSON(w, 502, map[string]string{"error": redactError(e)})
 		return
 	}
 	newer, e := newerVersion(AppVersion, release.Tag)

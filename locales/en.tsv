@@ -983,3 +983,61 @@
 请使用已授权的	use an authorized
 远程下载	Remote download
 检查更新	Check for updates
+不可恢复	cannot be undone
+与签名链接参数会自动脱敏	and signed-link parameters are redacted automatically
+严重	Critical
+个	items
+个版本	versions
+令牌	Tokens
+以及恢复历史版本前	and before restoring a historical version
+会自动保存原文件副本	a copy of the original file is saved automatically
+保存后立即清理超过保留天数的版本快照和本地回收站项目	After saving, immediately clean up version snapshots and local recycle-bin items older than the retention period
+保存策略	Save policy
+保留天数	Retention days
+全部标记为已处理	Mark all as resolved
+删除该版本快照	Delete this version snapshot
+单文件上限	per-file limit
+同步任务以	Before a sync task using the
+同步执行与策略变更	sync runs and policy changes
+同步覆盖前自动快照	Automatic snapshots before sync overwrite
+告警与审计	Alerts & audit
+回收站与版本保留策略	Recycle bin and version retention policy
+审计日志	Audit log
+已处理	Resolved
+已恢复历史版本	Historical version restored
+异常告警	Alerts
+当前文件会先自动保存为新的版本快照	The current file is first saved automatically as a new version snapshot.
+恢复该版本	Restore this version
+按原始路径筛选	Filter by original path
+提示	Info
+搜索审计日志	Search audit log
+摘要	Summary
+时间	Time
+暂无告警	No alerts.
+暂无审计日志	No audit entries.
+暂无覆盖前版本快照	No pre-overwrite version snapshots.
+最多保留最近	keeping the most recent
+未处理告警	Unresolved alerts
+条	entries
+标记已处理	Mark resolved
+此操作不可恢复	This cannot be undone.
+每个文件最多保留	Each file keeps at most
+每文件最多版本数	Max versions per file
+永久删除	permanently deleted
+清理版本	cleaned versions:
+确认永久清理超过保留天数的版本快照和本地回收站项目	Permanently clean up version snapshots and local recycle-bin items older than the retention period?
+策略已保存	Policy saved
+筛选	Filter
+覆盖前版本	Pre-overwrite versions
+规则替换远端文件前	rule replaces a remote file,
+警告	Warning
+记录本机所有修改类操作	Records all local state-changing operations,
+读取告警与审计	Loading alerts and audit log…
+读取覆盖前版本	Loading pre-overwrite versions…
+当同步任务按	When a sync task
+规则替换远端文件时	rule replaces a remote file
+以及恢复历史版本之前	and before a historical version is restored
+系统会自动保存原文件副本	the original file is copied automatically
+这里记录本机所有修改类操作和同步执行与策略变更	This log records all local state-changing operations, sync runs and policy changes
+令牌与密码及	Tokens, passwords,
+当同步任务使用	When a sync task using the

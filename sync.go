@@ -55,10 +55,26 @@ type SyncEngine struct {
 	getDriver func(string) (drivers.Driver, error)
 	mu        sync.Mutex
 	running   map[string]bool
+	versions  *VersionManager
+	alerts    *AlertCenter
 	stopOnce  sync.Once
 	ctx       context.Context
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
+}
+
+// AttachSafety wires pre-overwrite version snapshots and the alert/audit center (from v1.8).
+func (se *SyncEngine) AttachSafety(versions *VersionManager, alerts *AlertCenter) {
+	se.mu.Lock()
+	se.versions = versions
+	se.alerts = alerts
+	se.mu.Unlock()
+}
+
+func (se *SyncEngine) safety() (*VersionManager, *AlertCenter) {
+	se.mu.Lock()
+	defer se.mu.Unlock()
+	return se.versions, se.alerts
 }
 
 func NewSyncEngine(store *Store, getDriver func(string) (drivers.Driver, error)) *SyncEngine {
@@ -295,6 +311,9 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 				Action: "overwrite", LocalPath: p, RemotePath: targetRemote, Size: fi.Size(), Reason: "conflict: overwrite",
 			})
 			if !dryRun {
+				if versions, _ := se.safety(); versions != nil {
+					_, _ = versions.SnapshotFromDriver(ctx, drv, task.DriveID, targetRemote, "同步覆盖前自动快照")
+				}
 				if uerr := uploadLocalFile(ctx, drv, p, targetRemote, fi.Size()); uerr != nil {
 					res.Errors++
 					res.Logs = append(res.Logs, fmt.Sprintf("ERROR overwrite %s: %v", rel, uerr))
@@ -343,6 +362,9 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 		}
 	}
 
+	for i, l := range res.Logs {
+		res.Logs[i] = RedactSecrets(l)
+	}
 	if !dryRun && task.ID != "" {
 		status := "ok"
 		if res.Errors > 0 {
@@ -354,6 +376,17 @@ func (se *SyncEngine) Execute(ctx context.Context, task SyncTask, dryRun bool) (
 			logs = logs[:40]
 		}
 		_ = se.store.UpdateSyncTaskRun(task.ID, time.Now().UTC(), status, summary, logs)
+	}
+	if !dryRun {
+		if _, alerts := se.safety(); alerts != nil {
+			summary := fmt.Sprintf("上传 %d / 删除 %d / 跳过 %d / 错误 %d", res.Uploaded, res.Deleted, res.Skipped, res.Errors)
+			st := "ok"
+			if res.Errors > 0 {
+				st = "warn"
+				alerts.Emit("warning", "sync", "同步任务存在异常: "+task.Name, summary, task.DriveID)
+			}
+			alerts.RecordAuditStatus("sync_run", task.Name, summary, st, map[string]any{"taskId": task.ID, "mode": task.Mode})
+		}
 	}
 	return res, nil
 }

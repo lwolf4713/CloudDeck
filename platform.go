@@ -249,7 +249,7 @@ func (p *Platform) users(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if e != nil {
-		writeJSON(w, 400, map[string]string{"error": e.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(e)})
 		return
 	}
 	writeJSON(w, 200, map[string]any{"user": publicUser(out), "token": token})

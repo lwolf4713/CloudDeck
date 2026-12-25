@@ -40,6 +40,9 @@ type AppSettings struct {
 	SpeedLimitKBps     int    `json:"speedLimitKBps"` // 0 = unlimited
 	AutoLockMinutes    int    `json:"autoLockMinutes"`
 	Autostart          bool   `json:"autostart"`
+	// Data-safety retention (restored from v1.8). Zero means "keep previous / default".
+	RecycleRetentionDays int `json:"recycleRetentionDays"`
+	MaxVersionsPerFile   int `json:"maxVersionsPerFile"`
 }
 
 type StoreData struct {
@@ -437,6 +440,12 @@ func (s *Store) GetSettings() AppSettings {
 	if enabled, err := autostartEnabled(); err == nil {
 		st.Autostart = enabled
 	}
+	if st.RecycleRetentionDays < 1 {
+		st.RecycleRetentionDays = 30
+	}
+	if st.MaxVersionsPerFile < 1 {
+		st.MaxVersionsPerFile = 5
+	}
 	return st
 }
 
@@ -492,6 +501,25 @@ func (s *Store) SaveSettings(st AppSettings) error {
 	}
 	_ = os.MkdirAll(st.DefaultDownloadDir, 0o755)
 	prev := s.data.Settings
+	// The settings form posts a partial object; omitted retention fields keep their stored values.
+	if st.RecycleRetentionDays <= 0 {
+		st.RecycleRetentionDays = prev.RecycleRetentionDays
+	}
+	if st.RecycleRetentionDays < 1 {
+		st.RecycleRetentionDays = 30
+	}
+	if st.RecycleRetentionDays > 3650 {
+		st.RecycleRetentionDays = 3650
+	}
+	if st.MaxVersionsPerFile <= 0 {
+		st.MaxVersionsPerFile = prev.MaxVersionsPerFile
+	}
+	if st.MaxVersionsPerFile < 1 {
+		st.MaxVersionsPerFile = 5
+	}
+	if st.MaxVersionsPerFile > 50 {
+		st.MaxVersionsPerFile = 50
+	}
 	s.data.Settings = st
 	if err := s.saveStateLocked(); err != nil {
 		s.data.Settings = prev

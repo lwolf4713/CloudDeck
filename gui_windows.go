@@ -275,7 +275,7 @@ func runDesktopUI(targetURL string, store *Store) {
 			}
 			startupLog(b.name + " exited too quickly; trying next fallback")
 		} else {
-			startupLog(b.name + " launch error: " + err.Error())
+			startupLog(b.name + " launch error: " + RedactSecrets(err.Error()))
 		}
 	}
 

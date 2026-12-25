@@ -254,7 +254,7 @@ func (s *Server) handleMediaTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	exe, e := executable("ffmpeg", st.FFmpegPath)
 	if e != nil {
-		http.Error(w, e.Error(), 409)
+		http.Error(w, redactError(e), 409)
 		return
 	}
 	d, e := s.getDriver(r.URL.Query().Get("driveId"))

@@ -250,7 +250,7 @@ func (s *Server) handleCrossDrive(w http.ResponseWriter, r *http.Request) {
 	}
 	records, err := s.transfers.EnqueueCross(r.Context(), req)
 	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"transfers": records})

@@ -1294,7 +1294,7 @@ html[data-active-view="data"] .topbar-right{display:none}
 .transfer-path-button{display:block;width:100%;text-align:left;color:var(--primary)}
 .file-card.located-file,tr.located-file{outline:2px solid var(--primary);outline-offset:-2px;background:var(--primary-soft)}
 
-/* v2.1: reduce visual clutter and defer advanced workflows. */
+/* v1.9: reduce visual clutter and defer advanced workflows. */
 .brand-version{display:inline-block;font-size:10px;font-weight:650;padding:2px 5px;margin-left:3px;border-radius:5px;color:var(--text-2);background:var(--surface-2,rgba(125,140,170,.13));vertical-align:middle;white-space:nowrap}
 .nav-details{margin:4px 4px 6px;border-top:1px solid var(--border);padding-top:4px}
 .nav-details>summary{cursor:pointer;color:var(--text-2);font-size:12px;font-weight:600;padding:8px 6px}

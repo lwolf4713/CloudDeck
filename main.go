@@ -56,7 +56,7 @@ func main() {
 
 	store, err := NewStore(*dataDir)
 	if err != nil {
-		showFatal("初始化数据目录失败：" + err.Error())
+		showFatal("初始化数据目录失败：" + RedactSecrets(err.Error()))
 		return
 	}
 	startupLog("store initialized at " + store.DataDir())
@@ -132,7 +132,7 @@ func main() {
 
 	go func() {
 		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			startupLog("http server error: " + err.Error())
+			startupLog("http server error: " + RedactSecrets(err.Error()))
 		}
 	}()
 

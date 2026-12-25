@@ -45,6 +45,8 @@ type Server struct {
 	automation    *AutoEngine
 	index         *DataIndex
 	platform      *Platform
+	versions      *VersionManager
+	alerts        *AlertCenter
 	authToken     string
 	baseURL       string
 	mu            sync.RWMutex
@@ -72,6 +74,12 @@ func NewServer(store *Store, authToken string) *Server {
 	s.index = NewDataIndex(store, s.getDriver)
 	s.platform = newPlatform(s)
 	s.plugins = newPluginRegistry(store.DataDir())
+	s.versions = NewVersionManager(store.DataDir(), store)
+	s.alerts = NewAlertCenter(store.DataDir())
+	s.syncEng.AttachSafety(s.versions, s.alerts)
+	s.transfers.SetFailureHook(func(rec TransferRecord) {
+		s.alerts.Emit("warning", "transfer", "传输任务失败: "+rec.FileName, rec.Error, rec.DriveID)
+	})
 	return s
 }
 
@@ -234,7 +242,7 @@ func (s *Server) Handler() http.Handler {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
-			h(w, r)
+			s.auditMutation(w, r, h)
 		})
 	}
 
@@ -253,6 +261,13 @@ func (s *Server) Handler() http.Handler {
 	api("/api/data/search", requireMethod(http.MethodGet, s.handleIndexSearch))
 	api("/api/data/folders", s.handleIndexFolders)
 	api("/api/data/versions", requireMethod(http.MethodGet, s.handleVersions))
+	api("/api/versions", requireMethod(http.MethodGet, s.handleVersionList))
+	api("/api/versions/restore", requireMethod(http.MethodPost, s.handleVersionRestore))
+	api("/api/versions/", requireMethod(http.MethodDelete, s.handleVersionDelete))
+	api("/api/recycle/policy", s.handleRecyclePolicy)
+	api("/api/alerts", requireMethod(http.MethodGet, s.handleAlerts))
+	api("/api/alerts/resolve", requireMethod(http.MethodPost, s.handleAlertResolve))
+	api("/api/audit/logs", requireMethod(http.MethodGet, s.handleAuditLogs))
 	api("/api/automation", requireMethod(http.MethodGet, s.handleAutoState))
 	api("/api/automation/rules", s.handleAutoRules)
 	api("/api/automation/preview", requireMethod(http.MethodPost, s.handleAutoPreview))
@@ -522,7 +537,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 							if q, qerr := drv.Quota(ctx); qerr == nil {
 								item.Quota = &q
 							} else if !errors.Is(qerr, drivers.ErrUnsupported) {
-								item.Error = "连接正常；容量信息暂不可用：" + qerr.Error()
+								item.Error = "连接正常；容量信息暂不可用：" + redactError(qerr)
 							}
 						}
 					}
@@ -531,7 +546,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 				if err == nil {
 					item.Status = "online"
 				} else {
-					item.Error = err.Error()
+					item.Error = redactError(err)
 				}
 				results[idx] = item
 			}
@@ -596,16 +611,16 @@ func (s *Server) handleDrives(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var cfg drivers.DriveConfig
 		if err := decodeJSON(r, &cfg); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		if _, err := drivers.NewDriver(cfg); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		saved, err := s.store.UpsertDrive(cfg)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		s.invalidateDriver(saved.ID)
@@ -622,7 +637,7 @@ func (s *Server) handleDriveTest(w http.ResponseWriter, r *http.Request) {
 	}
 	var cfg drivers.DriveConfig
 	if err := decodeJSON(r, &cfg); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if cfg.ID != "" {
@@ -643,13 +658,13 @@ func (s *Server) handleDriveTest(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := drivers.NewDriver(cfg)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": redactError(err)})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if err := drv.Test(ctx); err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": redactError(err)})
 		return
 	}
 	q, _ := drv.Quota(ctx)
@@ -667,12 +682,12 @@ func (s *Server) handleDriveItem(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "quota" && r.Method == http.MethodGet {
 		drv, err := s.getDriver(id)
 		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 			return
 		}
 		q, err := drv.Quota(r.Context())
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 			return
 		}
 		writeJSON(w, http.StatusOK, q)
@@ -680,7 +695,7 @@ func (s *Server) handleDriveItem(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodDelete {
 		if err := s.store.DeleteDrive(id); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 			return
 		}
 		s.invalidateDriver(id)
@@ -696,12 +711,12 @@ func (s *Server) handleOpen115DeviceCode(w http.ResponseWriter, r *http.Request)
 		AuthBase string `json:"authBase"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := drivers.RequestOpen115DeviceCode(r.Context(), body.AuthBase, body.AppID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -714,12 +729,12 @@ func (s *Server) handleOpen115ExchangeToken(w http.ResponseWriter, r *http.Reque
 		CodeVerifier string `json:"codeVerifier"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	at, rt, exp, err := drivers.ExchangeOpen115DeviceToken(r.Context(), body.AuthBase, body.UID, body.CodeVerifier)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -745,12 +760,12 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 	driveID := r.URL.Query().Get("driveId")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	driveID, err = s.resolveDefaultDriveID(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	vpath := r.URL.Query().Get("path")
@@ -791,7 +806,7 @@ func (s *Server) handleFiles(w http.ResponseWriter, r *http.Request) {
 		} else if errors.Is(err, drivers.ErrNotFound) {
 			code = http.StatusNotFound
 		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		writeJSON(w, code, map[string]string{"error": redactError(err)})
 		return
 	}
 	items := s.enrichEntries(driveID, raw)
@@ -840,17 +855,17 @@ func (s *Server) handlePhotos(w http.ResponseWriter, r *http.Request) {
 	driveID := r.URL.Query().Get("driveId")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	driveID, err = s.resolveDefaultDriveID(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	raw, err := drv.Search(r.Context(), "", "image")
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 		return
 	}
 	items := s.enrichEntries(driveID, raw)
@@ -904,16 +919,16 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 		Path    string `json:"path"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := drv.Mkdir(r.Context(), body.Path); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -926,7 +941,7 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 		NewName string `json:"newName"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	trimmed := strings.TrimSpace(body.NewName)
@@ -936,12 +951,12 @@ func (s *Server) handleRename(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	newPath := path.Join(path.Dir(body.OldPath), body.NewName)
 	if err := drv.Rename(r.Context(), body.OldPath, newPath); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "newPath": newPath})
@@ -954,18 +969,18 @@ func (s *Server) handleMove(w http.ResponseWriter, r *http.Request) {
 		TargetDir string   `json:"targetDir"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	for _, p := range body.Paths {
 		dst := path.Join(body.TargetDir, path.Base(p))
 		if err := drv.Move(r.Context(), p, dst); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 	}
@@ -979,12 +994,12 @@ func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) {
 		TargetDir string   `json:"targetDir"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	for _, p := range body.Paths {
@@ -994,7 +1009,7 @@ func (s *Server) handleCopy(w http.ResponseWriter, r *http.Request) {
 			dst = strings.TrimSuffix(p, ext) + "_copy" + ext
 		}
 		if err := drv.Copy(r.Context(), p, dst); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 	}
@@ -1008,17 +1023,17 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 		Permanent bool     `json:"permanent"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	for _, p := range body.Paths {
 		if err := drv.Delete(r.Context(), p, body.Permanent); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 	}
@@ -1028,12 +1043,12 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBatchRename(w http.ResponseWriter, r *http.Request) {
 	var body BatchRenameReq
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	diffs, err := ComputeBatchRenameDiffs(body)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if body.DryRun {
@@ -1042,7 +1057,7 @@ func (s *Server) handleBatchRename(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	succeeded := make([]BatchRenameDiff, 0, len(diffs))
@@ -1055,7 +1070,7 @@ func (s *Server) handleBatchRename(w http.ResponseWriter, r *http.Request) {
 			failed = append(failed, BatchRenameFailure{
 				OldPath: d.OldPath,
 				NewPath: d.NewPath,
-				Error:   err.Error(),
+				Error:   redactError(err),
 			})
 			continue
 		}
@@ -1095,7 +1110,7 @@ func safeUploadFilename(name string) bool {
 }
 func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(err)})
 		return
 	}
 	defer func() {
@@ -1105,12 +1120,12 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	}()
 	driveID, err := s.resolveDefaultDriveID(r.FormValue("driveId"))
 	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(err)})
 		return
 	}
 	if _, ok := drv.(drivers.NewFileWriter); !ok {
@@ -1139,7 +1154,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	var failed []TransferFailure
 	for _, fh := range files {
 		name := fh.Filename
-		addFail := func(e error) { failed = append(failed, TransferFailure{name, e.Error()}) }
+		addFail := func(e error) { failed = append(failed, TransferFailure{name, redactError(e)}) }
 		if !safeUploadFilename(name) {
 			addFail(errors.New("文件名无效"))
 			continue
@@ -1200,12 +1215,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	download := r.URL.Query().Get("download") == "1"
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	st, err := drv.Stat(r.Context(), vpath)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	total := st.Size
@@ -1220,7 +1235,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		length := end - start + 1
 		rc, _, mime, err := drv.Open(r.Context(), vpath, start, length)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, redactError(err), http.StatusInternalServerError)
 			return
 		}
 		defer rc.Close()
@@ -1237,7 +1252,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	rc, sz, mime, err := drv.Open(r.Context(), vpath, 0, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, redactError(err), http.StatusInternalServerError)
 		return
 	}
 	defer rc.Close()
@@ -1301,18 +1316,18 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	st, err := drv.Stat(r.Context(), vpath)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	if st.Ext == "svg" {
 		rc, _, mime, err := drv.Open(r.Context(), vpath, 0, 0)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, redactError(err), http.StatusInternalServerError)
 			return
 		}
 		defer rc.Close()
@@ -1323,7 +1338,7 @@ func (s *Server) handleThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	rc, _, _, err := drv.Open(r.Context(), vpath, 0, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, redactError(err), http.StatusInternalServerError)
 		return
 	}
 	defer rc.Close()
@@ -1347,12 +1362,12 @@ func (s *Server) handleHash(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := drv.Hash(r.Context(), vpath)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1365,7 +1380,7 @@ func (s *Server) handleStar(w http.ResponseWriter, r *http.Request) {
 		Starred bool     `json:"starred"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	for _, p := range body.Paths {
@@ -1384,12 +1399,12 @@ func (s *Server) handleTags(w http.ResponseWriter, r *http.Request) {
 			Color string `json:"color"`
 		}
 		if err := decodeJSON(r, &body); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		t, err := s.store.AddTag(body.Name, body.Color)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"tag": t})
@@ -1415,7 +1430,7 @@ func (s *Server) handleFileTags(w http.ResponseWriter, r *http.Request) {
 		TagIDs  []string `json:"tagIds"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	for _, p := range body.Paths {
@@ -1428,12 +1443,12 @@ func (s *Server) handleTrashList(w http.ResponseWriter, r *http.Request) {
 	driveID := r.URL.Query().Get("driveId")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	items, err := drv.ListTrash(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -1445,16 +1460,16 @@ func (s *Server) handleTrashRestore(w http.ResponseWriter, r *http.Request) {
 		TrashID string `json:"trashId"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := drv.RestoreTrash(r.Context(), body.TrashID); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1466,16 +1481,16 @@ func (s *Server) handleTrashDelete(w http.ResponseWriter, r *http.Request) {
 		TrashID string `json:"trashId"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := drv.DeleteTrash(r.Context(), body.TrashID); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1486,16 +1501,16 @@ func (s *Server) handleTrashEmpty(w http.ResponseWriter, r *http.Request) {
 		DriveID string `json:"driveId"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := drv.EmptyTrash(r.Context()); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1513,7 +1528,7 @@ func (s *Server) handleTransferDownload(w http.ResponseWriter, r *http.Request) 
 		LocalDir string   `json:"localDir"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		writeJSON(w, 400, map[string]string{"error": redactError(err)})
 		return
 	}
 	if len(body.Paths) == 0 || len(body.Paths) > 100 {
@@ -1525,7 +1540,7 @@ func (s *Server) handleTransferDownload(w http.ResponseWriter, r *http.Request) 
 	for _, p := range body.Paths {
 		rec, err := s.transfers.EnqueueDownloadContext(r.Context(), body.DriveID, p, body.LocalDir)
 		if err != nil {
-			failed = append(failed, TransferFailure{p, err.Error()})
+			failed = append(failed, TransferFailure{p, redactError(err)})
 			continue
 		}
 		out = append(out, rec)
@@ -1536,7 +1551,7 @@ func (s *Server) handleTransferDownload(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleTransferHistory(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		if err := s.transfers.ClearHistory(); err != nil {
-			writeJSON(w, 500, map[string]string{"error": "无法保存完成记录变更：" + err.Error()})
+			writeJSON(w, 500, map[string]string{"error": "无法保存完成记录变更：" + redactError(err)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1579,7 +1594,7 @@ func (s *Server) handleTransferAction(w http.ResponseWriter, r *http.Request) {
 		} else if strings.Contains(err.Error(), "queue is full") || strings.Contains(err.Error(), "manager is closed") {
 			status = http.StatusServiceUnavailable
 		}
-		writeJSON(w, status, map[string]string{"error": err.Error()})
+		writeJSON(w, status, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -1592,7 +1607,7 @@ func (s *Server) handleSyncTasks(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var t SyncTask
 		if err := decodeJSON(r, &t); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		if t.Mode == "" {
@@ -1603,7 +1618,7 @@ func (s *Server) handleSyncTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		saved, err := s.store.UpsertSyncTask(t)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"task": saved})
@@ -1625,12 +1640,12 @@ func (s *Server) handleSyncTaskDelete(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncDryRun(w http.ResponseWriter, r *http.Request) {
 	var t SyncTask
 	if err := decodeJSON(r, &t); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := s.syncEng.Execute(r.Context(), t, true)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1642,7 +1657,7 @@ func (s *Server) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		Task SyncTask `json:"task"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	t := body.Task
@@ -1656,7 +1671,7 @@ func (s *Server) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.syncEng.Execute(r.Context(), t, false)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1671,11 +1686,11 @@ func (s *Server) handleVaultInit(w http.ResponseWriter, r *http.Request) {
 		Passphrase string `json:"passphrase"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := s.vault.Init(body.Passphrase); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.vault.Status())
@@ -1686,11 +1701,11 @@ func (s *Server) handleVaultUnlock(w http.ResponseWriter, r *http.Request) {
 		Passphrase string `json:"passphrase"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if err := s.vault.Unlock(body.Passphrase); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, s.vault.Status())
@@ -1704,17 +1719,17 @@ func (s *Server) handleVaultLock(w http.ResponseWriter, r *http.Request) {
 func writeVaultError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrVaultLocked):
-		writeJSON(w, http.StatusLocked, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusLocked, map[string]string{"error": redactError(err)})
 	case errors.Is(err, ErrVaultNotInit):
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 	case errors.Is(err, ErrWrongPassword):
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": redactError(err)})
 	case errors.Is(err, ErrVaultFileTooLarge):
-		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": redactError(err)})
 	case errors.Is(err, os.ErrNotExist):
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactError(err)})
 	}
 }
 
@@ -1729,7 +1744,7 @@ func (s *Server) handleVaultFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleVaultUpload(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	defer func() {
@@ -1796,7 +1811,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var st AppSettings
 		if err := decodeJSON(r, &st); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 			return
 		}
 		if err := s.store.SaveSettings(st); err != nil {
@@ -1805,7 +1820,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			if errors.As(err, &ve) {
 				status = http.StatusBadRequest
 			}
-			writeJSON(w, status, map[string]string{"error": err.Error()})
+			writeJSON(w, status, map[string]string{"error": redactError(err)})
 			return
 		}
 		saved := s.store.GetSettings()
@@ -1825,12 +1840,12 @@ func (s *Server) handleTree(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	entries, err := drv.List(r.Context(), vpath)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	dirs := make([]drivers.FileEntry, 0)
@@ -1851,12 +1866,12 @@ func (s *Server) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 	mode := r.URL.Query().Get("mode")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	rep, err := FindDuplicates(r.Context(), drv, vpath, mode)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, rep)
@@ -1870,12 +1885,12 @@ func (s *Server) handleStorageAnalyze(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := AnalyzeStorage(r.Context(), drv, vpath)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1888,7 +1903,7 @@ func (s *Server) handleCleanEmpty(w http.ResponseWriter, r *http.Request) {
 		DryRun  bool   `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if body.Path == "" {
@@ -1896,12 +1911,12 @@ func (s *Server) handleCleanEmpty(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := CleanEmptyFolders(r.Context(), drv, body.Path, body.DryRun)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1915,7 +1930,7 @@ func (s *Server) handleFlatten(w http.ResponseWriter, r *http.Request) {
 		DryRun         bool   `json:"dryRun"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	if body.Path == "" {
@@ -1923,12 +1938,12 @@ func (s *Server) handleFlatten(w http.ResponseWriter, r *http.Request) {
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	res, err := FlattenSubfolders(r.Context(), drv, body.Path, body.SingleFileOnly, body.DryRun)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -1939,7 +1954,7 @@ func (s *Server) handleSubtitlesList(w http.ResponseWriter, r *http.Request) {
 	vpath := r.URL.Query().Get("path")
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	dir := path.Dir(vpath)
@@ -1967,18 +1982,18 @@ func (s *Server) handleSubtitleVTT(w http.ResponseWriter, r *http.Request) {
 	offsetMs, _ := strconv.Atoi(r.URL.Query().Get("offsetMs"))
 	drv, err := s.getDriver(driveID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	rc, _, _, err := drv.Open(r.Context(), vpath, 0, 0)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, redactError(err), http.StatusNotFound)
 		return
 	}
 	defer rc.Close()
 	raw, err := io.ReadAll(io.LimitReader(rc, 8<<20))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, redactError(err), http.StatusInternalServerError)
 		return
 	}
 	decoded := DecodeSubtitleBytes(raw)
@@ -1995,12 +2010,12 @@ func (s *Server) handleRemoteURL(w http.ResponseWriter, r *http.Request) {
 		FileName  string `json:"fileName"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	rec, err := RemoteURLDownloadToDrive(r.Context(), s.transfers, s.store, body.DriveID, body.TargetDir, body.URL, body.FileName)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "transfer": rec})
@@ -2014,17 +2029,17 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		Format  string   `json:"format"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	drv, err := s.getDriver(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": redactError(err)})
 		return
 	}
 	body.DriveID, err = s.resolveDefaultDriveID(body.DriveID)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": redactError(err)})
 		return
 	}
 	var entries []drivers.FileEntry

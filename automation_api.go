@@ -43,7 +43,7 @@ func autoHTTPError(w http.ResponseWriter, e error) {
 	if errors.Is(e, drivers.ErrNotFound) {
 		code = 404
 	}
-	writeJSON(w, code, map[string]string{"error": e.Error()})
+	writeJSON(w, code, map[string]string{"error": redactError(e)})
 }
 
 type autoRunRequest struct {
