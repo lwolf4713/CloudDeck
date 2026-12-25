@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="clouddeck-token" content="__CLOUDDECK_TOKEN__" />
+  <title>CloudDeck · 云匣</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect width="36" height="36" rx="10" fill="url(#cdGrad)"/>
+            <path d="M11.5 23.5h13.2a4.3 4.3 0 0 0 .6-8.56A6.5 6.5 0 0 0 12.7 13.8a4.8 4.8 0 0 0-1.2 9.7Z" fill="#fff" fill-opacity="0.96"/>
+            <rect x="13" y="25.5" width="10" height="2.2" rx="1.1" fill="#fff" fill-opacity="0.65"/>
+            <defs>
+              <linearGradient id="cdGrad" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#3B82F6"/>
+                <stop offset="1" stop-color="#4F46E5"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-name">CloudDeck <span class="brand-cn">云匣</span></div>
+          <div class="brand-sub" data-i18n="brandSub">全能网盘桌面端</div>
+        </div>
+      </div>
+
+      <!-- Drives Switcher -->
+      <div class="sidebar-section">
+        <div class="section-header">
+          <span data-i18n="drives">我的网盘</span>
+          <button id="btn-add-drive" class="icon-btn-xs" title="添加网盘">＋</button>
+        </div>
+        <div id="drive-list" class="drive-list"></div>
+        <div id="quota-card" class="quota-card">
+          <div class="quota-top">
+            <span class="quota-label" data-i18n="storageSpace">存储空间</span>
+            <span id="quota-pct" class="quota-pct">--</span>
+          </div>
+          <div class="quota-bar"><div id="quota-fill" class="quota-fill" style="width:0%"></div></div>
+          <div id="quota-detail" class="quota-detail">-- / --</div>
+        </div>
+      </div>
+
+      <!-- Main Nav -->
+      <nav class="sidebar-nav">
+        <div class="nav-group">
+          <button class="nav-item active" data-view="files" data-cat="all">
+            <span class="nav-ic">📁</span><span data-i18n="allFiles">全部文件</span>
+          </button>
+          <button class="nav-item" data-view="photos">
+            <span class="nav-ic">🖼️</span><span data-i18n="photoTimeline">云相册</span>
+          </button>
+          <button class="nav-item" data-view="files" data-starred="1">
+            <span class="nav-ic">⭐</span><span data-i18n="starred">星标收藏</span>
+          </button>
+          <button class="nav-item" data-view="transfers">
+            <span class="nav-ic">⇅</span><span data-i18n="transfers">传输中心</span>
+            <span id="transfer-badge" class="badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-view="sync">
+            <span class="nav-ic">🔄</span><span data-i18n="folderSync">文件夹同步</span>
+          </button>
+          <button class="nav-item" data-view="vault">
+            <span class="nav-ic">🔐</span><span data-i18n="vault">加密保险箱</span>
+          </button>
+          <button class="nav-item" data-view="trash">
+            <span class="nav-ic">🗑️</span><span data-i18n="trash">回收站</span>
+          </button>
+        </div>
+
+        <div class="nav-divider"></div>
+        <div class="section-header"><span data-i18n="pluginTools">效率工具 (115增强)</span></div>
+        <div class="nav-group compact">
+          <button class="nav-item" data-view="duplicates"><span class="nav-ic">🧹</span><span data-i18n="duplicates">重复文件查重</span></button>
+          <button class="nav-item" data-view="storage"><span class="nav-ic">📊</span><span data-i18n="storageAnalyze">空间占用分析</span></button>
+          <button class="nav-item" data-view="organizer"><span class="nav-ic">✨</span><span data-i18n="organizer">整理与导出</span></button>
+        </div>
+
+        <div class="nav-divider"></div>
+        <div class="section-header">
+          <span data-i18n="folderTree">目录树</span>
+          <button id="btn-tree-refresh" class="icon-btn-xs" title="刷新目录树">↻</button>
+        </div>
+        <div id="folder-tree" class="folder-tree"></div>
+
+        <div class="nav-divider"></div>
+        <div class="section-header"><span data-i18n="categories">智能分类</span></div>
+        <div class="nav-group compact">
+          <button class="nav-item" data-view="files" data-cat="image"><span class="nav-ic">🎨</span><span data-i18n="catImage">图片</span></button>
+          <button class="nav-item" data-view="files" data-cat="video"><span class="nav-ic">🎬</span><span data-i18n="catVideo">视频</span></button>
+          <button class="nav-item" data-view="files" data-cat="audio"><span class="nav-ic">🎵</span><span data-i18n="catAudio">音频</span></button>
+          <button class="nav-item" data-view="files" data-cat="doc"><span class="nav-ic">📄</span><span data-i18n="catDoc">文档</span></button>
+          <button class="nav-item" data-view="files" data-cat="archive"><span class="nav-ic">📦</span><span data-i18n="catArchive">压缩包</span></button>
+        </div>
+
+        <div class="nav-divider"></div>
+        <div class="section-header">
+          <span data-i18n="tags">自定义标签</span>
+          <button id="btn-add-tag" class="icon-btn-xs" title="新建标签">＋</button>
+        </div>
+        <div id="tag-list" class="tag-list"></div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="nav-item" data-view="settings">
+          <span class="nav-ic">⚙️</span><span data-i18n="settings">系统设置</span>
+        </button>
+        <button id="btn-theme-toggle" class="icon-btn" title="切换深浅色主题">🌙</button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="main-area">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="nav-arrows">
+            <button id="btn-back" class="icon-btn" title="后退">←</button>
+            <button id="btn-forward" class="icon-btn" title="前进">→</button>
+            <button id="btn-up" class="icon-btn" title="上级目录">↑</button>
+            <button id="btn-refresh" class="icon-btn" title="刷新">↻</button>
+          </div>
+          <div id="breadcrumbs" class="breadcrumbs"></div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="search-box">
+            <span class="search-ic">🔍</span>
+            <input id="search-input" type="search" placeholder="搜索文件名、扩展名..." data-i18n-ph="searchPh" />
+          </div>
+          <select id="sort-select" class="select-pill" title="排序方式">
+            <option value="name:asc">名称 A-Z</option>
+            <option value="name:desc">名称 Z-A</option>
+            <option value="date:desc">修改时间 (最新)</option>
+            <option value="size:desc">文件大小 (最大)</option>
+            <option value="type:asc">文件类型</option>
+          </select>
+          <div class="view-switcher" role="group" aria-label="视图模式">
+            <button class="view-btn active" data-mode="grid" title="网格视图">⊞</button>
+            <button class="view-btn" data-mode="list" title="列表视图">☰</button>
+            <button class="view-btn" data-mode="compact" title="紧凑视图">≡</button>
+            <button class="view-btn" data-mode="poster" title="影视海报墙">🎬</button>
+          </div>
+          <button id="btn-cmd-palette" class="icon-btn" title="命令面板 (Ctrl+K)">⌘</button>
+          <button id="btn-remote-url" class="btn btn-tonal" title="远程 URL 抓取到网盘">🔗 抓取</button>
+          <button id="btn-mkdir" class="btn btn-tonal" data-i18n="newFolder">新建文件夹</button>
+          <button id="btn-upload" class="btn btn-primary" data-i18n="upload">上传文件</button>
+          <input id="file-upload-input" type="file" multiple hidden />
+        </div>
+      </header>
+
+      <!-- Workspace Body -->
+      <section id="workspace" class="workspace">
+        <!-- Rendered dynamically per active view -->
+      </section>
+
+      <!-- Floating Batch Action Bar -->
+      <div id="batch-bar" class="batch-bar hidden">
+        <span id="batch-count" class="batch-count">已选 0 项</span>
+        <div class="batch-actions">
+          <button class="btn btn-sm btn-primary" data-batch="download">⬇ 下载</button>
+          <button class="btn btn-sm btn-tonal" data-batch="move">📂 移动</button>
+          <button class="btn btn-sm btn-tonal" data-batch="copy">📋 复制</button>
+          <button class="btn btn-sm btn-tonal" data-batch="batch-rename">✏️ 批量重命名</button>
+          <button class="btn btn-sm btn-tonal" data-batch="tag">🏷️ 标签</button>
+          <button class="btn btn-sm btn-tonal" data-batch="star">⭐ 星标</button>
+          <button class="btn btn-sm btn-danger" data-batch="delete">🗑️ 移入回收站</button>
+          <button class="icon-btn-xs" id="btn-batch-clear" title="取消选择">✕</button>
+        </div>
+      </div>
+
+      <!-- Persistent Mini Audio Player -->
+      <div id="audio-bar" class="audio-bar hidden">
+        <div class="audio-meta">
+          <span class="audio-disc">🎵</span>
+          <div class="audio-title" id="audio-title">--</div>
+        </div>
+        <audio id="audio-el" controls preload="metadata"></audio>
+        <div class="audio-controls">
+          <select id="audio-speed" class="select-pill sm">
+            <option value="0.75">0.75x</option>
+            <option value="1" selected>1.0x</option>
+            <option value="1.25">1.25x</option>
+            <option value="1.5">1.5x</option>
+            <option value="2">2.0x</option>
+          </select>
+          <button id="btn-audio-close" class="icon-btn-xs">✕</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Drag & Drop Overlay -->
+  <div id="drop-overlay" class="drop-overlay hidden">
+    <div class="drop-card">
+      <div class="drop-icon">☁️</div>
+      <div class="drop-title" data-i18n="dropTitle">释放文件即可上传到当前目录</div>
+      <div class="drop-sub" data-i18n="dropSub">支持多文件并发队列与断点限速</div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div id="context-menu" class="context-menu hidden"></div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="modal-dialog"></div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/i18n.js"></script>
+  <script src="/app.js"></script>
+  <script src="/v11.js"></script>
+</body>
+</html>

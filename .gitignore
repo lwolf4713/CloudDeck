@@ -1,0 +1,40 @@
+# Build output / release binaries
+release/
+dist/
+build/
+*.exe
+*.zip
+*.msi
+*.syso.bak
+
+# Audit / screenshots from local testing (docs/images/*.png ARE tracked)
+audit-shots/
+audit-shots*/
+screenshots/
+
+# Local user data, credentials & logs
+CloudDeck-data/
+clouddeck-data/
+store.json
+*.log
+logs/
+*.pem
+*.key
+*.p12
+credentials.env
+.env
+.env.*
+
+# Temp / test outputs
+tmp/
+*.tmp
+tests/*.tmp
+coverage/
+coverage.out
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

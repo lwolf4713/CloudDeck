@@ -1,0 +1,70 @@
+; Inno Setup 6 Simplified Chinese Language File for LunaTrack
+[LangOptions]
+LanguageName=简体中文
+LanguageID=$0804
+LanguageCodePage=936
+DialogFontName=Microsoft YaHei UI
+DialogFontSize=9
+WelcomeFontName=Microsoft YaHei UI
+WelcomeFontSize=12
+TitleFontName=Microsoft YaHei UI
+TitleFontSize=29
+CopyrightFontName=Microsoft YaHei UI
+CopyrightFontSize=9
+
+[Messages]
+SetupAppTitle=安装程序
+SetupWindowTitle=安装 - %1
+UninstallAppTitle=卸载
+UninstallAppFullTitle=卸载 %1
+ButtonBack=< 上一步(&B)
+ButtonNext=下一步(&N) >
+ButtonInstall=安装(&I)
+ButtonOK=确定
+ButtonCancel=取消
+ButtonYes=是(&Y)
+ButtonYesToAll=全部是(&A)
+ButtonNo=否(&N)
+ButtonNoToAll=全部否(&O)
+ButtonFinish=完成(&F)
+ButtonBrowse=浏览(&R)...
+ButtonWizardBrowse=浏览(&R)...
+ButtonNewFolder=新建文件夹(&M)
+SelectLanguageTitle=选择安装语言
+SelectLanguageLabel=请选择安装过程中使用的语言：
+WelcomeLabel1=欢迎使用 [name] 安装向导
+WelcomeLabel2=本向导将在您的计算机上安装 [name/ver]。%n%n支持自选安装目录、自动创建桌面快捷方式；如果当前正在运行旧版本，安装程序会自动退出并完成覆盖升级，保留您的全部本地数据。
+WizardSelectDir=选择目标位置
+SelectDirDesc=您想将 [name] 安装在哪里？
+SelectDirLabel3=安装程序将把 [name] 安装到下列文件夹中。
+SelectDirBrowseLabel=单击“下一步”继续。如果您想选择其他文件夹，请单击“浏览”。
+DiskSpaceGBLabel=至少需要 [gb] GB 的可用磁盘空间。
+DiskSpaceMBLabel=至少需要 [mb] MB 的可用磁盘空间。
+WizardSelectTasks=选择附加任务
+SelectTasksDesc=您想要安装程序执行哪些附加任务？
+SelectTasksLabel2=选择安装 [name] 时要执行的附加任务，然后单击“下一步”。
+WizardReady=准备安装
+ReadyLabel1=安装程序现已准备好在您的计算机上安装 [name]。
+ReadyLabel2a=单击“安装”继续此安装过程；如果要查看或更改任何设置，请单击“上一步”。
+ReadyMemoDir=目标位置：
+ReadyMemoTasks=附加任务：
+WizardInstalling=正在安装
+InstallingLabel=正在安装 [name]，请稍候...
+FinishedHeadingLabel=正在完成 [name] 安装向导
+FinishedLabelNoIcons=安装程序已在您的计算机上完成 [name] 的安装。
+FinishedLabel=安装程序已在您的计算机上完成 [name] 的安装。您可以通过桌面或开始菜单快捷方式启动应用。
+ClickFinish=单击“完成”退出安装程序。
+RunEntryShellExec=运行 %1
+ConfirmUninstall=您确定要完全卸载 %1 及其所有组件吗？（您的本地经期健康数据将被安全保留）
+UninstallStatusLabel=请稍候，正在从您的计算机中移除 %1...
+UninstalledAll=已成功从您的计算机中移除 %1。
+SetupAppRunningError=安装程序检测到 %1 正在运行。%n%n安装程序将自动退出正在运行的实例并完成覆盖安装。
+CloseApplicationsWizardPageTitle=正在关闭运行中的应用
+CloseApplicationsWizardPageDesc=为确保无缝覆盖安装，安装程序将自动关闭正在运行的实例。
+
+[CustomMessages]
+AdditionalIcons=快捷方式：
+CreateDesktopIcon=创建桌面快捷方式(&D)
+LaunchProgram=立即启动 %1
+UninstallProgram=卸载 %1
+RemoveUserDataPrompt=是否同时删除本地健康数据（%APPDATA%\LunaTrack）？%n%n选择“否”（推荐）可保留全部记录，方便日后重装恢复。
